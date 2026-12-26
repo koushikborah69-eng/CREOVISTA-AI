@@ -129,6 +129,8 @@ jobs:
       - name: Validate and prepare permanent signing keystore
         shell: bash
         env:
+          LANG: C.UTF-8
+          LC_ALL: C.UTF-8
           ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -144,6 +146,7 @@ jobs:
             local has_cr="no"
             local has_lf="no"
             local has_edge_space="no"
+            local has_non_ascii="no"
 
             if [ -n "$val" ]; then
               present="yes"
@@ -152,9 +155,12 @@ jobs:
               local trimmed
               trimmed="$(printf '%s' "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
               [ "$val" != "$trimmed" ] && has_edge_space="yes"
+              if LC_ALL=C grep -q '[^[:space:] -~]' <<< "$val"; then
+                has_non_ascii="yes"
+              fi
             fi
 
-            echo "Secret check: ${name} present=${present} has_cr=${has_cr} has_lf=${has_lf} has_edge_space=${has_edge_space}"
+            echo "Secret check: ${name} present=${present} has_cr=${has_cr} has_lf=${has_lf} has_edge_space=${has_edge_space} has_non_ascii=${has_non_ascii}"
             if [ "$present" = "no" ]; then
               echo "::error::Missing GitHub Actions secret: ${name}"
               return 1
@@ -193,10 +199,20 @@ jobs:
             exit 1
           fi
 
-          # Strip accidental CR/LF (and outer whitespace from alias) without printing values
+          # Use exact secret bytes unless accidental CR/LF line endings were added
           CLEAN_ALIAS="$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-          CLEAN_STORE_PASS="$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | tr -d '\r\n')"
-          CLEAN_KEY_PASS="$(printf '%s' "$ANDROID_KEY_PASSWORD" | tr -d '\r\n')"
+          if [[ "$ANDROID_KEYSTORE_PASSWORD" == *$'\r'* || "$ANDROID_KEYSTORE_PASSWORD" == *$'\n'* ]]; then
+            CLEAN_STORE_PASS="$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | tr -d '\r\n')"
+            echo "Note: Stripped CR/LF line ending from ANDROID_KEYSTORE_PASSWORD before keytool check."
+          else
+            CLEAN_STORE_PASS="$ANDROID_KEYSTORE_PASSWORD"
+          fi
+          if [[ "$ANDROID_KEY_PASSWORD" == *$'\r'* || "$ANDROID_KEY_PASSWORD" == *$'\n'* ]]; then
+            CLEAN_KEY_PASS="$(printf '%s' "$ANDROID_KEY_PASSWORD" | tr -d '\r\n')"
+            echo "Note: Stripped CR/LF line ending from ANDROID_KEY_PASSWORD before keytool check."
+          else
+            CLEAN_KEY_PASS="$ANDROID_KEY_PASSWORD"
+          fi
 
           if [ -z "$CLEAN_ALIAS" ] || [ -z "$CLEAN_STORE_PASS" ] || [ -z "$CLEAN_KEY_PASS" ]; then
             echo "::error::One or more required signing secrets are empty after stripping line endings."
@@ -222,7 +238,15 @@ jobs:
             echo "::error::Decoded keystore is empty."
             exit 1
           fi
-          echo "Decoded PKCS12 keystore file present=yes"
+
+          FIRST_BYTE="$(od -An -tx1 -N1 "$SOURCE_KEYSTORE" | tr -d '[:space:]')"
+          if [ "$FIRST_BYTE" = "30" ]; then
+            echo "Decoded PKCS12 keystore check: non_empty=yes der_sequence_header=yes"
+          else
+            echo "Decoded PKCS12 keystore check: non_empty=yes der_sequence_header=no"
+            echo "::error::Decoded keystore does not start with a PKCS12 ASN.1 DER sequence header (0x30)."
+            exit 1
+          fi
 
           # Validate PKCS12 keystore using env-backed password (handles special chars and leading dashes)
           set +e
@@ -245,6 +269,9 @@ jobs:
             )"
             if [ -n "$ERR_SUMMARY" ]; then
               redact_text "$ERR_SUMMARY"
+            fi
+            if printf '%s\n' "$KEYTOOL_LIST_OUT" | grep -qi 'keystore password was incorrect'; then
+              echo "::error::PKCS12 MAC verification rejected ANDROID_KEYSTORE_PASSWORD. Re-check Repository Secret ANDROID_KEYSTORE_PASSWORD (and ANDROID_KEY_PASSWORD) for typos, accidental spaces, or an outdated value."
             fi
             exit "$KEYTOOL_LIST_RC"
           fi
