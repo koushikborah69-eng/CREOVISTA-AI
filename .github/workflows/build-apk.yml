@@ -15,9 +15,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
-    env:
-      TEMP_KEYSTORE_PATH: ${{ runner.temp }}/release-keystore.p12
-
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
@@ -46,6 +43,7 @@ jobs:
       - name: Validate & decode permanent PKCS12 keystore (if secrets are configured)
         id: signing
         env:
+          TEMP_KEYSTORE_PATH: ${{ runner.temp }}/release-keystore.p12
           ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -128,6 +126,6 @@ jobs:
       - name: Clean temporary signing files
         if: always()
         run: |
-          rm -f "${TEMP_KEYSTORE_PATH}"
+          rm -f "${{ runner.temp }}/release-keystore.p12"
           rm -f ./debug.keystore
           echo "Temporary signing files cleaned up."
