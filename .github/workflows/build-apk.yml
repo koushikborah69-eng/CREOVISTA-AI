@@ -250,6 +250,8 @@ jobs:
           DER_CHECK="$(python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); t=len(d); print("der_ok=no total={} expected=invalid".format(t) if t<2 or d[0]!=0x30 else "der_ok={} encoding=ber_indefinite total={} expected=eoc".format("yes" if t>=4 and d[-2:]==bytes([0,0]) else "no",t) if d[1]==0x80 else "der_ok={} encoding=der total={} expected={}".format("yes" if 2+d[1]==t else "no",t,2+d[1]) if d[1]<0x80 else (lambda n: "der_ok=no total={} expected=truncated".format(t) if t<2+n else "der_ok={} encoding=der total={} expected={}".format("yes" if 2+n+int.from_bytes(d[2:2+n],"big")==t else "no",t,2+n+int.from_bytes(d[2:2+n],"big")))(d[1]&0x7F))' "$SOURCE_KEYSTORE")"
           B64_CLEAN_LEN="$(printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | wc -c | tr -d '[:space:]')"
           echo "Decoded PKCS12 keystore check: path=${SOURCE_KEYSTORE} readable=$([ -r "$SOURCE_KEYSTORE" ] && echo yes || echo no) b64_clean_chars=${B64_CLEAN_LEN} ${DER_CHECK}"
+          P12_SHA256="$(sha256sum "$SOURCE_KEYSTORE" | awk '{print $1}')"
+          echo "Decoded PKCS12 keystore SHA-256: ${P12_SHA256}"
           if ! printf '%s' "$DER_CHECK" | grep -q 'der_ok=yes'; then
             echo "::error::Decoded keystore failed PKCS12 ASN.1 DER/BER structural length check."
             exit 1
