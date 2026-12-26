@@ -123,4 +123,69 @@ class CreatorRepositoryAndDatabaseTest {
         assertEquals("Clip A", assets[0].label)
         assertEquals("Clip B", assets[1].label)
     }
+
+    @Test
+    fun `dashboard summary reflects real queue and draft transitions accurately`() = runTest {
+        val draftId = repo.saveDraft(
+            com.example.data.local.entities.ContentDraft(
+                title = "Draft 1",
+                body = "Body",
+                hashtags = "#Tag",
+                languageCode = "en",
+                category = "GAMING",
+                contentKind = "CAPTION",
+                targetPlatform = "YOUTUBE"
+            )
+        )
+        val itemId = repo.queueDraftForApproval(
+            title = "Clip Post",
+            caption = "Caption",
+            hashtags = "#SmoothFF",
+            platform = TargetPlatform.YOUTUBE,
+            mediaType = MediaType.VIDEO,
+            draftId = draftId
+        )
+        val initialSummary = repo.dashboardSummary.first()
+        assertEquals(1, initialSummary.totalDrafts)
+        assertEquals(1, initialSummary.pendingApprovals)
+        assertEquals(0, initialSummary.approvedItems)
+
+        val item = repo.approvals.first().first { it.id == itemId }
+        repo.approveItem(item)
+        val afterApprove = repo.dashboardSummary.first()
+        assertEquals(0, afterApprove.pendingApprovals)
+        assertEquals(1, afterApprove.approvedItems)
+
+        repo.recordPublishingAction(
+            approvalItemId = itemId,
+            platform = TargetPlatform.YOUTUBE.name,
+            action = "YOUTUBE_UPLOAD",
+            status = "SUCCESS",
+            remoteVideoId = "abc123",
+            remoteUrl = "https://youtu.be/abc123",
+            detailMessage = "Uploaded",
+            updateApprovalStatus = ApprovalStatus.PUBLISHED
+        )
+        val afterPublish = repo.dashboardSummary.first()
+        assertEquals(1, afterPublish.sharedOrPublished)
+        assertEquals(0, afterPublish.approvedItems)
+    }
+
+    @Test
+    fun `autopilot clamps daily item count and records run summary`() = runTest {
+        val settings = repo.getAutoPilotSettings()
+        repo.saveAutoPilotSettings(
+            settings.copy(
+                dailyItemCount = 50,
+                includeEnglish = true,
+                includeHindi = false,
+                includeAssamese = false
+            )
+        )
+        val created = repo.prepareAutoPilotDailyQueue()
+        assertEquals(10, created)
+        val updatedSettings = repo.getAutoPilotSettings()
+        assertTrue(updatedSettings.lastRunAt != null)
+        assertTrue(updatedSettings.lastRunSummary.contains("10 draft"))
+    }
 }

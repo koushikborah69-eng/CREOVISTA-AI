@@ -17,9 +17,17 @@ class AppContainer(context: Context) {
     val tokenStore: SecureTokenStore by lazy { SecureTokenStore(context) }
     val videoEngine: VideoEngine by lazy { VideoEngine(context) }
     val photoEngine: PhotoCreatorEngine by lazy { PhotoCreatorEngine(context) }
-    val ttsEngine: TtsVoiceEngine by lazy { TtsVoiceEngine(context) }
+    private var _ttsEngine: TtsVoiceEngine? = null
+    val ttsEngine: TtsVoiceEngine
+        get() = _ttsEngine ?: TtsVoiceEngine(appContext).also { _ttsEngine = it }
+    private val appContext: Context = context.applicationContext
     val voiceRecorder: VoiceRecorderEngine by lazy { VoiceRecorderEngine(context) }
     val youtubeClient: YouTubeOAuthClient by lazy { YouTubeOAuthClient(context, tokenStore) }
+
+    fun releaseIfInitialized() {
+        _ttsEngine?.release()
+        _ttsEngine = null
+    }
 }
 
 class CreatorApp : Application() {
@@ -32,7 +40,7 @@ class CreatorApp : Application() {
     }
 
     override fun onTerminate() {
-        container.ttsEngine.release()
+        container.releaseIfInitialized()
         super.onTerminate()
     }
 }

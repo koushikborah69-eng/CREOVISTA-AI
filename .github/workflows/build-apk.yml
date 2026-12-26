@@ -88,6 +88,26 @@ jobs:
       - name: Run unit tests (includes Room, Repository, Content Queue & Workflow tests)
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
+      - name: Print unit test failure details
+        if: failure()
+        run: |
+          if [ -d "app/build/test-results/testDebugUnitTest" ]; then
+            echo "=== Unit Test XML Reports ==="
+            for f in app/build/test-results/testDebugUnitTest/TEST-*.xml; do
+              echo "--- $f ---"
+              cat "$f"
+            done
+          fi
+
+      - name: Upload unit test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest/
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug --stacktrace
 

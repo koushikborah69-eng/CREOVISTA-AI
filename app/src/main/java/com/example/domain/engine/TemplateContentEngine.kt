@@ -105,7 +105,7 @@ object TemplateContentEngine {
         val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
         val minutes = totalSeconds / 60L
         val seconds = totalSeconds % 60L
-        return "%02d:%02d".format(minutes, seconds)
+        return String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds)
     }
 
     private fun applyTokens(pattern: String, topic: String, topicTag: String): String =
