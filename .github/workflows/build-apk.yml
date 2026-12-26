@@ -247,13 +247,11 @@ jobs:
             exit 1
           fi
 
-          FIRST_BYTE="$(od -An -tx1 -N1 "$SOURCE_KEYSTORE" | tr -d '[:space:]')"
-          DECODED_BYTES="$(wc -c < "$SOURCE_KEYSTORE" | tr -d '[:space:]')"
-          if [ "$FIRST_BYTE" = "30" ]; then
-            echo "Decoded PKCS12 keystore check: non_empty=yes der_sequence_header=yes bytes=${DECODED_BYTES}"
-          else
-            echo "Decoded PKCS12 keystore check: non_empty=yes der_sequence_header=no bytes=${DECODED_BYTES}"
-            echo "::error::Decoded keystore does not start with a PKCS12 ASN.1 DER sequence header (0x30)."
+          DER_CHECK="$(python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); t=len(d); print("der_ok=no total={} expected=invalid".format(t) if t<2 or d[0]!=0x30 else "der_ok={} encoding=ber_indefinite total={} expected=eoc".format("yes" if t>=4 and d[-2:]==bytes([0,0]) else "no",t) if d[1]==0x80 else "der_ok={} encoding=der total={} expected={}".format("yes" if 2+d[1]==t else "no",t,2+d[1]) if d[1]<0x80 else (lambda n: "der_ok=no total={} expected=truncated".format(t) if t<2+n else "der_ok={} encoding=der total={} expected={}".format("yes" if 2+n+int.from_bytes(d[2:2+n],"big")==t else "no",t,2+n+int.from_bytes(d[2:2+n],"big")))(d[1]&0x7F))' "$SOURCE_KEYSTORE")"
+          B64_CLEAN_LEN="$(printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | wc -c | tr -d '[:space:]')"
+          echo "Decoded PKCS12 keystore check: path=${SOURCE_KEYSTORE} readable=$([ -r "$SOURCE_KEYSTORE" ] && echo yes || echo no) b64_clean_chars=${B64_CLEAN_LEN} ${DER_CHECK}"
+          if ! printf '%s' "$DER_CHECK" | grep -q 'der_ok=yes'; then
+            echo "::error::Decoded keystore failed PKCS12 ASN.1 DER/BER structural length check."
             exit 1
           fi
 
@@ -282,12 +280,32 @@ jobs:
             if printf '%s\n' "$KEYTOOL_LIST_OUT" | grep -qi 'keystore password was incorrect'; then
               echo "Diagnostic runtime: $(java -version 2>&1 | head -n 1)"
               echo "Diagnostic keytool_path: $(command -v keytool)"
+              echo "Diagnostic raw_env_equals_clean_env=$([ "$ANDROID_KEYSTORE_PASSWORD" = "$CLEAN_STORE_PASS" ] && echo yes || echo no)"
+
+              # Isolated disposable copy check (never mutates SOURCE_KEYSTORE)
+              PROBE_COPY="$(mktemp "${RUNNER_TEMP}/kt-copy.XXXXXX.p12")"
+              cp "$SOURCE_KEYSTORE" "$PROBE_COPY"
+              chmod 600 "$PROBE_COPY"
+
+              # Probe 0: raw ANDROID_KEYSTORE_PASSWORD directly via env (zero transformation)
+              if keytool -list -keystore "$PROBE_COPY" -storetype PKCS12 -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+                echo "Diagnostic probe: keytool_raw_env=yes"
+              else
+                echo "Diagnostic probe: keytool_raw_env=no"
+              fi
+
+              # Probe 0b: Termux-equivalent stdin transfer
+              if printf '%s\n' "$CLEAN_STORE_PASS" | keytool -list -keystore "$PROBE_COPY" -storetype PKCS12 -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+                echo "Diagnostic probe: keytool_stdin=yes"
+              else
+                echo "Diagnostic probe: keytool_stdin=no"
+              fi
 
               # Probe 1: keytool -storepass:file (compares env transfer vs file transfer)
               PW_TMP="$(mktemp "${RUNNER_TEMP}/kt-probe.XXXXXX")"
               chmod 600 "$PW_TMP"
               printf '%s' "$CLEAN_STORE_PASS" > "$PW_TMP"
-              if keytool -list -keystore "$SOURCE_KEYSTORE" -storetype PKCS12 -storepass:file "$PW_TMP" -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+              if keytool -list -keystore "$PROBE_COPY" -storetype PKCS12 -storepass:file "$PW_TMP" -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
                 echo "Diagnostic probe: keytool_storepass_file=yes"
               else
                 echo "Diagnostic probe: keytool_storepass_file=no"
@@ -295,17 +313,24 @@ jobs:
               rm -f "$PW_TMP"
 
               # Probe 2: JDK legacy PKCS12 mode
-              if keytool -J-Dkeystore.pkcs12.legacy -list -keystore "$SOURCE_KEYSTORE" -storetype PKCS12 -storepass:env CLEAN_STORE_PASS -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+              if keytool -J-Dkeystore.pkcs12.legacy -list -keystore "$PROBE_COPY" -storetype PKCS12 -storepass:env CLEAN_STORE_PASS -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
                 echo "Diagnostic probe: keytool_legacy_pkcs12=yes"
               else
                 echo "Diagnostic probe: keytool_legacy_pkcs12=no"
+              fi
+
+              # Probe 2b: Empty-password check (boolean only)
+              if keytool -list -keystore "$PROBE_COPY" -storetype PKCS12 -storepass "" -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+                echo "Diagnostic probe: keytool_empty_password=yes"
+              else
+                echo "Diagnostic probe: keytool_empty_password=no"
               fi
 
               # Probe 3: accidental outer whitespace in ANDROID_KEYSTORE_PASSWORD
               TRIMMED_STORE_PASS="$(printf '%s' "$CLEAN_STORE_PASS" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
               if [ "$TRIMMED_STORE_PASS" != "$CLEAN_STORE_PASS" ] && [ -n "$TRIMMED_STORE_PASS" ]; then
                 export TRIMMED_STORE_PASS
-                if keytool -list -keystore "$SOURCE_KEYSTORE" -storetype PKCS12 -storepass:env TRIMMED_STORE_PASS -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+                if keytool -list -keystore "$PROBE_COPY" -storetype PKCS12 -storepass:env TRIMMED_STORE_PASS -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
                   echo "Diagnostic probe: trimmed_whitespace_match=yes"
                 else
                   echo "Diagnostic probe: trimmed_whitespace_match=no"
@@ -317,12 +342,15 @@ jobs:
 
               # Probe 4: OpenSSL PKCS12 MAC verification (default and -legacy)
               if command -v openssl >/dev/null 2>&1; then
-                if openssl pkcs12 -in "$SOURCE_KEYSTORE" -passin env:CLEAN_STORE_PASS -nokeys -noout >/dev/null 2>&1; then
+                OSSL_ERR="$(openssl pkcs12 -in "$PROBE_COPY" -passin env:CLEAN_STORE_PASS -nokeys -noout 2>&1 || true)"
+                if [ -z "$OSSL_ERR" ]; then
                   echo "Diagnostic probe: openssl_pkcs12=yes"
                 else
                   echo "Diagnostic probe: openssl_pkcs12=no"
+                  OSSL_REASON="$(printf '%s\n' "$OSSL_ERR" | grep -iE 'mac verify|invalid password|error reading|unsupported|bad decrypt' | head -n 2 || true)"
+                  [ -n "$OSSL_REASON" ] && echo "Diagnostic openssl_reason: $(redact_text "$OSSL_REASON")"
                 fi
-                if openssl pkcs12 -legacy -in "$SOURCE_KEYSTORE" -passin env:CLEAN_STORE_PASS -nokeys -noout >/dev/null 2>&1; then
+                if openssl pkcs12 -legacy -in "$PROBE_COPY" -passin env:CLEAN_STORE_PASS -nokeys -noout >/dev/null 2>&1; then
                   echo "Diagnostic probe: openssl_pkcs12_legacy=yes"
                 else
                   echo "Diagnostic probe: openssl_pkcs12_legacy=no"
@@ -331,7 +359,8 @@ jobs:
                 echo "Diagnostic probe: openssl_available=no"
               fi
 
-              echo "::error::PKCS12 MAC verification rejected ANDROID_KEYSTORE_PASSWORD. Re-check Repository Secret ANDROID_KEYSTORE_PASSWORD (and ANDROID_KEY_PASSWORD) for typos, accidental spaces, or an outdated value."
+              rm -f "$PROBE_COPY"
+              echo "::error::All PKCS12 MAC verification probes failed. Compare decoded total=<N> and b64_clean_chars=<N> against your local .p12 and verify exact byte parity between Termux and GitHub Repository Secrets."
             fi
             exit "$KEYTOOL_LIST_RC"
           fi
