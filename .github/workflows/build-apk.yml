@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ai-social-creator-${{ github.ref }}
@@ -482,14 +482,55 @@ jobs:
           echo "APK verification successful."
           ls -lh "$APK"
 
-      # 11. Upload APK only (1-day retention to stay within storage quota)
-      - name: Upload installable APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: ai-social-creator-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 1
+      # 11. Publish APK as a rolling GitHub Prerelease (avoids Actions artifact storage quota)
+      - name: Upload installable APK to rolling GitHub Prerelease
+        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          TAG="latest-debug-apk"
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "::error::APK missing or empty at ${APK}"
+            exit 1
+          fi
+
+          APK_SIZE="$(stat -c%s "$APK")"
+          APK_SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          RELEASE_NOTES="Rolling debug APK build for AI Social Creator.
+
+          - Commit: \`${GITHUB_SHA}\`
+          - Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          - Size: ${APK_SIZE} bytes
+          - SHA-256: \`${APK_SHA256}\`"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Updating existing prerelease '${TAG}'..."
+            gh release edit "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "AI Social Creator — Latest Debug APK" \
+              --notes "$RELEASE_NOTES" \
+              --prerelease
+          else
+            echo "Creating rolling prerelease '${TAG}'..."
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "AI Social Creator — Latest Debug APK" \
+              --notes "$RELEASE_NOTES" \
+              --prerelease
+          fi
+
+          gh release upload "$TAG" "$APK" \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+
+          echo "APK published to release '${TAG}':"
+          echo "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
 
       # 12. Cleanup sensitive temporary files
       - name: Cleanup signing files
