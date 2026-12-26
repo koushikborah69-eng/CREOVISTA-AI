@@ -1,0 +1,6 @@
+{
+  "name": "AI Social Creator",
+  "description": "Free-only offline-first social media creator studio for video creation, editing, photo design, multilingual templates (Hindi, Assamese, English), TTS voiceover, approval queue, Facebook sharing, and YouTube OAuth upload.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
