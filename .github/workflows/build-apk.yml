@@ -1,144 +1,191 @@
-name: Build AI Social Creator APK
+name: AI Social Creator - Build APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches:
+      - main
+      - master
   pull_request:
-    branches: [ main, master ]
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ai-social-creator-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-apk:
+  build:
+    name: Test and Build Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
 
     steps:
+      # 1. Checkout repository
       - name: Checkout source code
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      # 2. Java 21 - Robolectric 4.16.1 compatibility (required for SDK 36)
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
-      - name: Set up Android SDK (platform 35 + platform-tools)
+      # 3. Gradle setup and cache
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # 4. Android SDK (v4 avoids deprecated 'tools' package error)
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
 
-      - name: Install required Android SDK packages
+      - name: Install Android SDK 37
+        shell: bash
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-          if grep -q 'release(37)' app/build.gradle.kts 2>/dev/null; then
-            echo "Project compileSdk uses API 37; attempting to install matching SDK platform if published..."
-            sdkmanager "platforms;android-37" || echo "::warning::platforms;android-37 not yet available on sdkmanager channel; update compileSdk if CI build requires API 35."
-          fi
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-37" \
+            "build-tools;37.0.0"
+          sdkmanager --list_installed
 
-      - name: Setup Gradle with caching
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Validate & decode permanent PKCS12 keystore (if secrets are configured)
-        id: signing
+      # 5. Validate permanent signing secrets
+      - name: Validate and prepare permanent signing keystore
+        shell: bash
         env:
-          TEMP_KEYSTORE_PATH: ${{ runner.temp }}/release-keystore.p12
           ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          MISSING=0
-          if [ -z "${ANDROID_DEBUG_KEYSTORE_BASE64}" ]; then
-            echo "Notice: ANDROID_DEBUG_KEYSTORE_BASE64 is not set."
-            MISSING=1
-          fi
-          if [ -z "${ANDROID_KEYSTORE_PASSWORD}" ]; then
-            echo "Notice: ANDROID_KEYSTORE_PASSWORD is not set."
-            MISSING=1
-          fi
-          if [ -z "${ANDROID_KEY_ALIAS}" ]; then
-            echo "Notice: ANDROID_KEY_ALIAS is not set."
-            MISSING=1
-          fi
-          if [ -z "${ANDROID_KEY_PASSWORD}" ]; then
-            echo "Notice: ANDROID_KEY_PASSWORD is not set."
-            MISSING=1
-          fi
 
-          if [ "${MISSING}" -eq 0 ]; then
-            echo "All signing secrets present. Decoding and validating PKCS12 keystore..."
-            printf '%s' "${ANDROID_DEBUG_KEYSTORE_BASE64}" | base64 --decode > "${TEMP_KEYSTORE_PATH}"
-            keytool -list -keystore "${TEMP_KEYSTORE_PATH}" -storetype PKCS12 \
-              -storepass "${ANDROID_KEYSTORE_PASSWORD}" -alias "${ANDROID_KEY_ALIAS}" > /dev/null
-            cp "${TEMP_KEYSTORE_PATH}" ./debug.keystore
-            echo "HAS_PERMANENT_KEYSTORE=true" >> "${GITHUB_OUTPUT}"
-            echo "PKCS12 keystore validated successfully."
-          else
-            if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_NAME}" = "main" ]; then
-              echo "::warning::Permanent signing secrets missing on main. Never silently replacing permanent release signing identity."
+          for secret_name in \
+            ANDROID_DEBUG_KEYSTORE_BASE64 \
+            ANDROID_KEYSTORE_PASSWORD \
+            ANDROID_KEY_ALIAS \
+            ANDROID_KEY_PASSWORD
+          do
+            if [ -z "${!secret_name:-}" ]; then
+              echo "::error::Missing GitHub Actions secret: ${secret_name}"
+              exit 1
             fi
-            echo "HAS_PERMANENT_KEYSTORE=false" >> "${GITHUB_OUTPUT}"
+          done
+
+          SOURCE_KEYSTORE="${RUNNER_TEMP}/source-keystore.p12"
+
+          printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" \
+            | base64 --decode > "$SOURCE_KEYSTORE"
+
+          if [ ! -s "$SOURCE_KEYSTORE" ]; then
+            echo "::error::Decoded keystore is empty."
+            exit 1
           fi
 
-      - name: Run unit tests (includes Room, Repository, Content Queue & Workflow tests)
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+          keytool -list \
+            -keystore "$SOURCE_KEYSTORE" \
+            -storetype PKCS12 \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -alias "$ANDROID_KEY_ALIAS" >/dev/null
 
+          # Convert the permanent key to the format expected by
+          # app/build.gradle.kts debugConfig.
+          keytool -importkeystore \
+            -srckeystore "$SOURCE_KEYSTORE" \
+            -srcstoretype PKCS12 \
+            -srcstorepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -srcalias "$ANDROID_KEY_ALIAS" \
+            -srckeypass "$ANDROID_KEY_PASSWORD" \
+            -destkeystore "$GITHUB_WORKSPACE/debug.keystore" \
+            -deststoretype JKS \
+            -deststorepass android \
+            -destalias androiddebugkey \
+            -destkeypass android \
+            -noprompt
+
+          keytool -list -v \
+            -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey
+
+          echo "Permanent signing identity prepared successfully."
+
+      # 6. Gradle wrapper permissions
+      - name: Make Gradle executable
+        run: chmod +x ./gradlew
+
+      # 7. Run all unit tests
+      - name: Run unit tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
+      # Print test XML output directly to logs on failure (no artifact quota used)
       - name: Print unit test failure details
         if: failure()
+        shell: bash
         run: |
           if [ -d "app/build/test-results/testDebugUnitTest" ]; then
             echo "=== Unit Test XML Reports ==="
             for f in app/build/test-results/testDebugUnitTest/TEST-*.xml; do
+              [ -f "$f" ] || continue
               echo "--- $f ---"
               cat "$f"
             done
           fi
 
-      - name: Run Android Lint
-        run: ./gradlew :app:lintDebug --stacktrace
+      # 8. Android lint
+      - name: Run Android lint
+        run: ./gradlew --no-daemon :app:lintDebug
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+      # 9. Build debug APK
+      - name: Build debug APK
+        run: ./gradlew --no-daemon :app:assembleDebug
 
-      - name: Verify APK exists, is non-empty, and check signature
+      # 10. Verify APK
+      - name: Verify APK and signature
+        shell: bash
         run: |
           set -euo pipefail
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "${APK_PATH}" ]; then
-            echo "::error::APK file missing at ${APK_PATH}"
-            exit 1
-          fi
-          APK_SIZE=$(stat -c%s "${APK_PATH}")
-          echo "Built APK size: ${APK_SIZE} bytes"
-          if [ "${APK_SIZE}" -le 0 ]; then
-            echo "::error::APK file is empty."
+
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          APKSIGNER="$ANDROID_HOME/build-tools/37.0.0/apksigner"
+
+          if [ ! -f "$APK" ]; then
+            echo "::error::APK file not found."
             exit 1
           fi
 
-          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
-          if [ -z "${APKSIGNER}" ]; then
-            echo "::error::apksigner not found in Android SDK build-tools."
+          if [ ! -s "$APK" ]; then
+            echo "::error::APK is empty."
             exit 1
           fi
-          echo "Verifying APK signature with apksigner..."
-          "${APKSIGNER}" verify --print-certs "${APK_PATH}"
 
-      - name: Upload Debug APK Artifact
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+
+          echo "APK verification successful."
+          ls -lh "$APK"
+
+      # 11. Upload APK only (1-day retention to stay within storage quota)
+      - name: Upload installable APK
         uses: actions/upload-artifact@v4
         with:
           name: ai-social-creator-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 1
           if-no-files-found: error
+          retention-days: 1
 
-      - name: Clean temporary signing files
+      # 12. Cleanup sensitive temporary files
+      - name: Cleanup signing files
         if: always()
+        shell: bash
         run: |
-          rm -f "${{ runner.temp }}/release-keystore.p12"
-          rm -f ./debug.keystore
-          echo "Temporary signing files cleaned up."
+          rm -f "$GITHUB_WORKSPACE/debug.keystore"
+          rm -f "$RUNNER_TEMP/source-keystore.p12"
+          echo "Temporary signing files cleaned."
