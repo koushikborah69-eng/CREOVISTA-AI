@@ -219,6 +219,14 @@ jobs:
             exit 1
           fi
 
+          if [ "$CLEAN_ALIAS" = "aisocialcreator" ]; then
+            echo "Secret check: ANDROID_KEY_ALIAS equals 'aisocialcreator'=yes"
+          else
+            echo "Secret check: ANDROID_KEY_ALIAS equals 'aisocialcreator'=no"
+            echo "::error::ANDROID_KEY_ALIAS does not match expected permanent alias 'aisocialcreator'."
+            exit 1
+          fi
+
           if [ "$CLEAN_KEY_PASS" = "$CLEAN_STORE_PASS" ]; then
             echo "Secret check: ANDROID_KEY_PASSWORD matches ANDROID_KEYSTORE_PASSWORD=yes"
           else
