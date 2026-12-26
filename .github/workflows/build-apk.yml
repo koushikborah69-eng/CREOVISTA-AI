@@ -248,10 +248,11 @@ jobs:
           fi
 
           FIRST_BYTE="$(od -An -tx1 -N1 "$SOURCE_KEYSTORE" | tr -d '[:space:]')"
+          DECODED_BYTES="$(wc -c < "$SOURCE_KEYSTORE" | tr -d '[:space:]')"
           if [ "$FIRST_BYTE" = "30" ]; then
-            echo "Decoded PKCS12 keystore check: non_empty=yes der_sequence_header=yes"
+            echo "Decoded PKCS12 keystore check: non_empty=yes der_sequence_header=yes bytes=${DECODED_BYTES}"
           else
-            echo "Decoded PKCS12 keystore check: non_empty=yes der_sequence_header=no"
+            echo "Decoded PKCS12 keystore check: non_empty=yes der_sequence_header=no bytes=${DECODED_BYTES}"
             echo "::error::Decoded keystore does not start with a PKCS12 ASN.1 DER sequence header (0x30)."
             exit 1
           fi
@@ -279,6 +280,57 @@ jobs:
               redact_text "$ERR_SUMMARY"
             fi
             if printf '%s\n' "$KEYTOOL_LIST_OUT" | grep -qi 'keystore password was incorrect'; then
+              echo "Diagnostic runtime: $(java -version 2>&1 | head -n 1)"
+              echo "Diagnostic keytool_path: $(command -v keytool)"
+
+              # Probe 1: keytool -storepass:file (compares env transfer vs file transfer)
+              PW_TMP="$(mktemp "${RUNNER_TEMP}/kt-probe.XXXXXX")"
+              chmod 600 "$PW_TMP"
+              printf '%s' "$CLEAN_STORE_PASS" > "$PW_TMP"
+              if keytool -list -keystore "$SOURCE_KEYSTORE" -storetype PKCS12 -storepass:file "$PW_TMP" -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+                echo "Diagnostic probe: keytool_storepass_file=yes"
+              else
+                echo "Diagnostic probe: keytool_storepass_file=no"
+              fi
+              rm -f "$PW_TMP"
+
+              # Probe 2: JDK legacy PKCS12 mode
+              if keytool -J-Dkeystore.pkcs12.legacy -list -keystore "$SOURCE_KEYSTORE" -storetype PKCS12 -storepass:env CLEAN_STORE_PASS -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+                echo "Diagnostic probe: keytool_legacy_pkcs12=yes"
+              else
+                echo "Diagnostic probe: keytool_legacy_pkcs12=no"
+              fi
+
+              # Probe 3: accidental outer whitespace in ANDROID_KEYSTORE_PASSWORD
+              TRIMMED_STORE_PASS="$(printf '%s' "$CLEAN_STORE_PASS" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+              if [ "$TRIMMED_STORE_PASS" != "$CLEAN_STORE_PASS" ] && [ -n "$TRIMMED_STORE_PASS" ]; then
+                export TRIMMED_STORE_PASS
+                if keytool -list -keystore "$SOURCE_KEYSTORE" -storetype PKCS12 -storepass:env TRIMMED_STORE_PASS -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+                  echo "Diagnostic probe: trimmed_whitespace_match=yes"
+                else
+                  echo "Diagnostic probe: trimmed_whitespace_match=no"
+                fi
+                unset TRIMMED_STORE_PASS
+              else
+                echo "Diagnostic probe: trimmed_whitespace_match=not_applicable"
+              fi
+
+              # Probe 4: OpenSSL PKCS12 MAC verification (default and -legacy)
+              if command -v openssl >/dev/null 2>&1; then
+                if openssl pkcs12 -in "$SOURCE_KEYSTORE" -passin env:CLEAN_STORE_PASS -nokeys -noout >/dev/null 2>&1; then
+                  echo "Diagnostic probe: openssl_pkcs12=yes"
+                else
+                  echo "Diagnostic probe: openssl_pkcs12=no"
+                fi
+                if openssl pkcs12 -legacy -in "$SOURCE_KEYSTORE" -passin env:CLEAN_STORE_PASS -nokeys -noout >/dev/null 2>&1; then
+                  echo "Diagnostic probe: openssl_pkcs12_legacy=yes"
+                else
+                  echo "Diagnostic probe: openssl_pkcs12_legacy=no"
+                fi
+              else
+                echo "Diagnostic probe: openssl_available=no"
+              fi
+
               echo "::error::PKCS12 MAC verification rejected ANDROID_KEYSTORE_PASSWORD. Re-check Repository Secret ANDROID_KEYSTORE_PASSWORD (and ANDROID_KEY_PASSWORD) for typos, accidental spaces, or an outdated value."
             fi
             exit "$KEYTOOL_LIST_RC"
