@@ -99,15 +99,6 @@ jobs:
             done
           fi
 
-      - name: Upload unit test report on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: unit-test-report
-          path: app/build/reports/tests/testDebugUnitTest/
-          retention-days: 7
-          if-no-files-found: ignore
-
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug --stacktrace
 
@@ -142,7 +133,7 @@ jobs:
         with:
           name: ai-social-creator-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 7
+          retention-days: 1
           if-no-files-found: error
 
       - name: Clean temporary signing files
