@@ -1,4 +1,3 @@
-
 name: AI Social Creator - Build APK
 
 on:
@@ -26,70 +25,40 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      # 1. Checkout
+      # 1. Checkout repository
       - name: Checkout source code
         uses: actions/checkout@v4
 
-      # 2. JDK 21
+      # 2. Java 21 - Robolectric 4.16.1 compatibility (required for SDK 36)
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
-      # 3. Gradle
+      # 3. Gradle setup and cache
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # 4. Android SDK setup
+      # 4. Android SDK (v4 avoids deprecated 'tools' package error)
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
-          accept-android-sdk-licenses: true
-          log-accepted-android-sdk-licenses: false
 
-      # 5. Install correct Android 37 platform
       - name: Install Android SDK 37
         shell: bash
         run: |
           set -euo pipefail
-
-          echo "Installing Android SDK Platform 37.0..."
-
+          yes | sdkmanager --licenses >/dev/null || true
           sdkmanager --install \
-            "platforms;android-37.0" \
+            "platform-tools" \
+            "platforms;android-37" \
             "build-tools;37.0.0"
-
-          echo "Checking installed SDK packages..."
-
           sdkmanager --list_installed
 
-          SDK_PLATFORMS="${ANDROID_HOME}/platforms"
-          SDK_37="${SDK_PLATFORMS}/android-37.0"
-          SDK_ALIAS="${SDK_PLATFORMS}/android-37"
-
-          if [ ! -d "$SDK_37" ]; then
-            echo "::error::Android SDK 37.0 installation failed."
-            exit 1
-          fi
-
-          # Gradle compileSdk 37 compatibility
-          if [ ! -e "$SDK_ALIAS" ]; then
-            ln -s android-37.0 "$SDK_ALIAS"
-          fi
-
-          if [ ! -f "$SDK_ALIAS/android.jar" ]; then
-            echo "::error::Android 37 android.jar not found."
-            exit 1
-          fi
-
-          echo "Android SDK 37 verified successfully."
-
-          ls -la "$SDK_PLATFORMS"
-
-      # 6. Validate permanent signing secrets
-      - name: Validate permanent signing secrets
+      # 5. Validate permanent signing secrets
+      - name: Validate and prepare permanent signing keystore
         shell: bash
         env:
           ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
@@ -99,120 +68,211 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Safe boolean diagnostics only (never print values, lengths, or contents)
+          check_var() {
+            local name="$1"
+            local val="${!name-}"
+            local present="no"
+            local has_cr="no"
+            local has_lf="no"
+            local has_edge_space="no"
+
+            if [ -n "$val" ]; then
+              present="yes"
+              [[ "$val" == *$'\r'* ]] && has_cr="yes"
+              [[ "$val" == *$'\n'* ]] && has_lf="yes"
+              local trimmed
+              trimmed="$(printf '%s' "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+              [ "$val" != "$trimmed" ] && has_edge_space="yes"
+            fi
+
+            echo "Secret check: ${name} present=${present} has_cr=${has_cr} has_lf=${has_lf} has_edge_space=${has_edge_space}"
+            if [ "$present" = "no" ]; then
+              echo "::error::Missing GitHub Actions secret: ${name}"
+              return 1
+            fi
+          }
+
+          redact_text() {
+            local text="$1"
+            local s
+            for s in \
+              "$ANDROID_KEYSTORE_PASSWORD" \
+              "$CLEAN_STORE_PASS" \
+              "$ANDROID_KEY_PASSWORD" \
+              "$CLEAN_KEY_PASS"
+            do
+              if [ -n "$s" ]; then
+                text="${text//"$s"/[REDACTED]}"
+              fi
+            done
+            printf '%s\n' "$text"
+          }
+
+          MISSING=0
           for secret_name in \
             ANDROID_DEBUG_KEYSTORE_BASE64 \
             ANDROID_KEYSTORE_PASSWORD \
             ANDROID_KEY_ALIAS \
             ANDROID_KEY_PASSWORD
           do
-            if [ -z "${!secret_name:-}" ]; then
-              echo "::error::Missing secret: ${secret_name}"
-              exit 1
+            if ! check_var "$secret_name"; then
+              MISSING=1
             fi
           done
 
-          SOURCE_KEYSTORE="${RUNNER_TEMP}/source-keystore.p12"
-
-          printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" \
-            | base64 --decode > "$SOURCE_KEYSTORE"
-
-          if [ ! -s "$SOURCE_KEYSTORE" ]; then
-            echo "::error::Keystore is empty."
+          if [ "$MISSING" -ne 0 ]; then
             exit 1
           fi
 
-          keytool -list \
-            -keystore "$SOURCE_KEYSTORE" \
-            -storetype PKCS12 \
-            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
-            -alias "$ANDROID_KEY_ALIAS" \
-            >/dev/null
+          # Strip accidental CR/LF (and outer whitespace from alias) without printing values
+          CLEAN_ALIAS="$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          CLEAN_STORE_PASS="$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | tr -d '\r\n')"
+          CLEAN_KEY_PASS="$(printf '%s' "$ANDROID_KEY_PASSWORD" | tr -d '\r\n')"
 
-          echo "Permanent keystore validated."
+          if [ -z "$CLEAN_ALIAS" ] || [ -z "$CLEAN_STORE_PASS" ] || [ -z "$CLEAN_KEY_PASS" ]; then
+            echo "::error::One or more required signing secrets are empty after stripping line endings."
+            exit 1
+          fi
 
-      # 7. Convert PKCS12 to JKS
-      - name: Prepare permanent debug signing keystore
-        shell: bash
-        env:
-          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
+          if [ "$CLEAN_KEY_PASS" = "$CLEAN_STORE_PASS" ]; then
+            echo "Secret check: ANDROID_KEY_PASSWORD matches ANDROID_KEYSTORE_PASSWORD=yes"
+          else
+            echo "Secret check: ANDROID_KEY_PASSWORD matches ANDROID_KEYSTORE_PASSWORD=no"
+          fi
+
+          export CLEAN_STORE_PASS
+          export CLEAN_KEY_PASS
 
           SOURCE_KEYSTORE="${RUNNER_TEMP}/source-keystore.p12"
-          TARGET_KEYSTORE="${GITHUB_WORKSPACE}/debug.keystore"
 
           printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" \
+            | tr -d '[:space:]' \
             | base64 --decode > "$SOURCE_KEYSTORE"
 
-          keytool -importkeystore \
-            -srckeystore "$SOURCE_KEYSTORE" \
-            -srcstoretype PKCS12 \
-            -srcstorepass "$ANDROID_KEYSTORE_PASSWORD" \
-            -srcalias "$ANDROID_KEY_ALIAS" \
-            -srckeypass "$ANDROID_KEY_PASSWORD" \
-            -destkeystore "$TARGET_KEYSTORE" \
-            -deststoretype JKS \
-            -deststorepass android \
-            -destalias androiddebugkey \
-            -destkeypass android \
-            -noprompt
+          if [ ! -s "$SOURCE_KEYSTORE" ]; then
+            echo "::error::Decoded keystore is empty."
+            exit 1
+          fi
+          echo "Decoded PKCS12 keystore file present=yes"
 
-          keytool -list \
-            -keystore "$TARGET_KEYSTORE" \
+          # Validate PKCS12 keystore using env-backed password (handles special chars and leading dashes)
+          set +e
+          KEYTOOL_LIST_OUT="$(
+            keytool -list \
+              -keystore "$SOURCE_KEYSTORE" \
+              -storetype PKCS12 \
+              -storepass:env CLEAN_STORE_PASS \
+              -alias "$CLEAN_ALIAS" 2>&1
+          )"
+          KEYTOOL_LIST_RC=$?
+          set -e
+
+          if [ "$KEYTOOL_LIST_RC" -ne 0 ]; then
+            echo "::error::keytool -list validation failed (exit code ${KEYTOOL_LIST_RC})."
+            ERR_SUMMARY="$(
+              printf '%s\n' "$KEYTOOL_LIST_OUT" \
+                | grep -iE 'keytool error|exception|does not exist|incorrect|invalid|failed|unsupported' \
+                | head -n 5 || true
+            )"
+            if [ -n "$ERR_SUMMARY" ]; then
+              redact_text "$ERR_SUMMARY"
+            fi
+            exit "$KEYTOOL_LIST_RC"
+          fi
+
+          if ! printf '%s\n' "$KEYTOOL_LIST_OUT" | grep -q 'PrivateKeyEntry'; then
+            echo "::error::Validated keystore alias does not refer to a PrivateKeyEntry."
+            exit 1
+          fi
+          echo "PKCS12 keystore validation succeeded (PrivateKeyEntry confirmed)."
+
+          # Convert the permanent key to the format expected by
+          # app/build.gradle.kts debugConfig.
+          rm -f "$GITHUB_WORKSPACE/debug.keystore"
+          set +e
+          IMPORT_OUT="$(
+            keytool -importkeystore \
+              -srckeystore "$SOURCE_KEYSTORE" \
+              -srcstoretype PKCS12 \
+              -srcstorepass:env CLEAN_STORE_PASS \
+              -srcalias "$CLEAN_ALIAS" \
+              -srckeypass:env CLEAN_KEY_PASS \
+              -destkeystore "$GITHUB_WORKSPACE/debug.keystore" \
+              -deststoretype JKS \
+              -deststorepass android \
+              -destalias androiddebugkey \
+              -destkeypass android \
+              -noprompt 2>&1
+          )"
+          IMPORT_RC=$?
+          set -e
+
+          if [ "$IMPORT_RC" -ne 0 ]; then
+            echo "::error::keytool -importkeystore failed (exit code ${IMPORT_RC})."
+            IMPORT_ERR_SUMMARY="$(
+              printf '%s\n' "$IMPORT_OUT" \
+                | grep -iE 'keytool error|exception|cannot recover|does not exist|incorrect|invalid|failed' \
+                | head -n 5 || true
+            )"
+            if [ -n "$IMPORT_ERR_SUMMARY" ]; then
+              redact_text "$IMPORT_ERR_SUMMARY"
+            fi
+            exit "$IMPORT_RC"
+          fi
+
+          if ! keytool -list \
+            -keystore "$GITHUB_WORKSPACE/debug.keystore" \
             -storepass android \
-            -alias androiddebugkey
+            -alias androiddebugkey >/dev/null 2>&1; then
+            echo "::error::Converted debug.keystore verification failed."
+            exit 1
+          fi
 
-          echo "Permanent signing keystore prepared."
+          unset CLEAN_STORE_PASS CLEAN_KEY_PASS KEYTOOL_LIST_OUT IMPORT_OUT
+          echo "Permanent signing identity prepared successfully."
 
-      # 8. Gradle wrapper
+      # 6. Gradle wrapper permissions
       - name: Make Gradle executable
         run: chmod +x ./gradlew
 
-      # 9. Run unit tests
+      # 7. Run all unit tests
       - name: Run unit tests
-        run: |
-          ./gradlew --no-daemon \
-            :app:testDebugUnitTest
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
 
-      # 10. Print failed test reports
-      - name: Print unit test reports on failure
+      # Print test XML output directly to logs on failure (no artifact quota used)
+      - name: Print unit test failure details
         if: failure()
         shell: bash
         run: |
-          echo "Searching for failed test reports..."
+          if [ -d "app/build/test-results/testDebugUnitTest" ]; then
+            echo "=== Unit Test XML Reports ==="
+            for f in app/build/test-results/testDebugUnitTest/TEST-*.xml; do
+              [ -f "$f" ] || continue
+              echo "--- $f ---"
+              cat "$f"
+            done
+          fi
 
-          find app/build/test-results/testDebugUnitTest \
-            -name "*.xml" \
-            -type f \
-            -print \
-            -exec cat {} \; || true
-
-      # 11. Android lint
+      # 8. Android lint
       - name: Run Android lint
-        run: |
-          ./gradlew --no-daemon \
-            :app:lintDebug
+        run: ./gradlew --no-daemon :app:lintDebug
 
-      # 12. Build APK
+      # 9. Build debug APK
       - name: Build debug APK
-        run: |
-          ./gradlew --no-daemon \
-            :app:assembleDebug
+        run: ./gradlew --no-daemon :app:assembleDebug
 
-      # 13. Verify APK
+      # 10. Verify APK
       - name: Verify APK and signature
         shell: bash
         run: |
           set -euo pipefail
 
           APK="app/build/outputs/apk/debug/app-debug.apk"
-          APKSIGNER="${ANDROID_HOME}/build-tools/37.0.0/apksigner"
+          APKSIGNER="$ANDROID_HOME/build-tools/37.0.0/apksigner"
 
           if [ ! -f "$APK" ]; then
-            echo "::error::APK not found."
+            echo "::error::APK file not found."
             exit 1
           fi
 
@@ -221,21 +281,12 @@ jobs:
             exit 1
           fi
 
-          if [ ! -x "$APKSIGNER" ]; then
-            echo "::error::Apksigner not found."
-            exit 1
-          fi
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
 
-          "$APKSIGNER" verify \
-            --verbose \
-            --print-certs \
-            "$APK"
-
-          echo "APK signature verification successful."
-
+          echo "APK verification successful."
           ls -lh "$APK"
 
-      # 14. Upload APK
+      # 11. Upload APK only (1-day retention to stay within storage quota)
       - name: Upload installable APK
         uses: actions/upload-artifact@v4
         with:
@@ -244,12 +295,11 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      # 15. Cleanup signing files
+      # 12. Cleanup sensitive temporary files
       - name: Cleanup signing files
         if: always()
         shell: bash
         run: |
-          rm -f "${GITHUB_WORKSPACE}/debug.keystore"
-          rm -f "${RUNNER_TEMP}/source-keystore.p12"
-
+          rm -f "$GITHUB_WORKSPACE/debug.keystore"
+          rm -f "$RUNNER_TEMP/source-keystore.p12"
           echo "Temporary signing files cleaned."
