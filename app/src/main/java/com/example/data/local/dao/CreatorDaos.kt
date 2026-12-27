@@ -158,3 +158,15 @@ interface ContentTemplateDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(templates: List<ContentTemplate>)
 }
+
+@Dao
+interface ChatMessageDao {
+    @Query("SELECT * FROM chat_messages ORDER BY createdAt ASC, id ASC")
+    fun observeAll(): Flow<List<com.example.data.local.entities.ChatMessage>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(message: com.example.data.local.entities.ChatMessage): Long
+
+    @Query("DELETE FROM chat_messages")
+    suspend fun clearAll()
+}

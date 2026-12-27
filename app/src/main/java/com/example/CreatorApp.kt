@@ -5,10 +5,13 @@ import android.content.Context
 import com.example.data.local.AppDatabase
 import com.example.data.local.SecureTokenStore
 import com.example.data.repository.CreatorRepository
+import com.example.domain.engine.OptionalAiClient
 import com.example.media.PhotoCreatorEngine
 import com.example.media.TtsVoiceEngine
 import com.example.media.VideoEngine
 import com.example.media.VoiceRecorderEngine
+import com.example.platform.FacebookGraphClient
+import com.example.platform.InstagramGraphClient
 import com.example.platform.YouTubeOAuthClient
 
 class AppContainer(context: Context) {
@@ -23,6 +26,9 @@ class AppContainer(context: Context) {
     private val appContext: Context = context.applicationContext
     val voiceRecorder: VoiceRecorderEngine by lazy { VoiceRecorderEngine(context) }
     val youtubeClient: YouTubeOAuthClient by lazy { YouTubeOAuthClient(context, tokenStore) }
+    val facebookGraphClient: FacebookGraphClient by lazy { FacebookGraphClient(tokenStore) }
+    val instagramGraphClient: InstagramGraphClient by lazy { InstagramGraphClient(tokenStore) }
+    val optionalAiClient: OptionalAiClient by lazy { OptionalAiClient(tokenStore) }
 
     fun releaseIfInitialized() {
         _ttsEngine?.release()

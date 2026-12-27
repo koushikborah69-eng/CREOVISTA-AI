@@ -17,6 +17,7 @@
     <queries>
         <package android:name="com.facebook.katana" />
         <package android:name="com.facebook.lite" />
+        <package android:name="com.instagram.android" />
         <package android:name="com.google.android.youtube" />
         <intent>
             <action android:name="android.intent.action.SEND" />

@@ -48,6 +48,7 @@ import com.example.ui.theme.CoralError
 import com.example.ui.theme.CyberMagenta
 import com.example.ui.theme.MintSuccess
 import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VoidBg
@@ -63,6 +64,7 @@ fun YouTubeStudioScreen(
     val approvals by viewModel.approvals.collectAsStateWithLifecycle()
     val uploadProgress by viewModel.youtubeUploadProgress.collectAsStateWithLifecycle()
     val lastUpload by viewModel.lastYouTubeUpload.collectAsStateWithLifecycle()
+    val recentVideos by viewModel.youtubeRecentVideos.collectAsStateWithLifecycle()
 
     val ytAccount = remember(accounts) { accounts.firstOrNull { it.platform == "YOUTUBE" } }
     val approvedVideos = remember(approvals) {
@@ -77,6 +79,9 @@ fun YouTubeStudioScreen(
         mutableStateOf(ytAccount?.oauthClientId.orEmpty().ifBlank { viewModel.youtubeClient.getClientId() })
     }
     var privacyStatus by remember { mutableStateOf("private") }
+    var categoryId by remember { mutableStateOf("20") } // 20=Gaming, 23=Comedy, 22=People/Vlog
+
+    val tokenExpired = ytAccount?.tokenExpiresAt?.let { it > 0L && System.currentTimeMillis() >= it } == true
 
     Column(
         modifier = Modifier
@@ -89,8 +94,16 @@ fun YouTubeStudioScreen(
             onBack = onBack,
             trailing = {
                 HonestBadge(
-                    if (ytAccount?.isConnected == true) "CONNECTED" else "NOT CONNECTED",
-                    if (ytAccount?.isConnected == true) MintSuccess else AmberWarning
+                    when {
+                        tokenExpired -> "EXPIRED"
+                        ytAccount?.isConnected == true -> "CONNECTED"
+                        else -> "NOT CONNECTED"
+                    },
+                    when {
+                        tokenExpired -> CoralError
+                        ytAccount?.isConnected == true -> MintSuccess
+                        else -> AmberWarning
+                    }
                 )
             }
         )
@@ -108,7 +121,16 @@ fun YouTubeStudioScreen(
                 )
             }
 
-            // OAuth Configuration Card
+            if (tokenExpired) {
+                item {
+                    HonestNoticeBanner(
+                        text = "Your YouTube access token may have expired. Tap Refresh/Sync (uses refresh token) or reconnect via Google OAuth.",
+                        accentColor = CoralError,
+                        backgroundColor = CoralError.copy(alpha = 0.12f)
+                    )
+                }
+            }
+
             item {
                 NeonGlassCard(modifier = Modifier.fillMaxWidth()) {
                     Text("Google OAuth Connection", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
@@ -180,7 +202,6 @@ fun YouTubeStudioScreen(
                 }
             }
 
-            // OAuth Setup Instructions
             item {
                 NeonGlassCard(modifier = Modifier.fillMaxWidth()) {
                     Text("OAuth Setup Checklist", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
@@ -197,7 +218,6 @@ fun YouTubeStudioScreen(
                 }
             }
 
-            // Upload progress & confirmed result
             uploadProgress?.let { pct ->
                 item {
                     NeonGlassCard(modifier = Modifier.fillMaxWidth(), borderColor = NeonCyan.copy(alpha = 0.5f)) {
@@ -211,17 +231,20 @@ fun YouTubeStudioScreen(
             lastUpload?.let { uploaded ->
                 item {
                     HonestNoticeBanner(
-                        text = "Confirmed Upload! Video ID: ${uploaded.videoId}\nURL: ${uploaded.videoUrl} (${uploaded.privacyStatus})",
+                        text = buildString {
+                            append("Confirmed Upload! Video ID: ${uploaded.videoId}\n")
+                            append("URL: ${uploaded.videoUrl} (${uploaded.privacyStatus})")
+                            uploaded.thumbnailNote?.let { append("\n$it") }
+                        },
                         accentColor = MintSuccess,
                         backgroundColor = MintSuccess.copy(alpha = 0.1f)
                     )
                 }
             }
 
-            // Privacy selector
             item {
                 NeonGlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text("Default Upload Privacy", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    Text("Upload Privacy & Category", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("private", "unlisted", "public").forEach { mode ->
@@ -232,10 +255,19 @@ fun YouTubeStudioScreen(
                             )
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("20" to "Gaming", "23" to "Comedy", "22" to "Vlog").forEach { (id, label) ->
+                            FilterChip(
+                                selected = categoryId == id,
+                                onClick = { categoryId = id },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
                 }
             }
 
-            // Approved Videos Queue
             item {
                 Text("Approved Videos Ready for Upload", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             }
@@ -256,10 +288,42 @@ fun YouTubeStudioScreen(
                 }
             } else {
                 items(approvedVideos, key = { it.id }) { item ->
+                    var editTitle by remember(item.id, item.title) { mutableStateOf(item.title) }
+                    var editDesc by remember(item.id, item.caption) { mutableStateOf(item.caption) }
+                    var editTags by remember(item.id, item.hashtags) { mutableStateOf(item.hashtags) }
+
                     NeonGlassCard(modifier = Modifier.fillMaxWidth()) {
-                        Text(item.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                        Text(item.caption, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                        Text(item.hashtags, style = MaterialTheme.typography.labelMedium, color = NeonCyan)
+                        OutlinedTextField(
+                            value = editTitle,
+                            onValueChange = { editTitle = it },
+                            label = { Text("YouTube Title") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = editDesc,
+                            onValueChange = { editDesc = it },
+                            label = { Text("Description") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = editTags,
+                            onValueChange = { editTags = it },
+                            label = { Text("Tags / Hashtags") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (!item.thumbnailUri.isNullOrBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Attached thumbnail: ${item.thumbnailUri.substringAfterLast('/')}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MintSuccess
+                            )
+                        }
                         Spacer(Modifier.height(10.dp))
                         NeonPrimaryButton(
                             text = "Upload Approved MP4",
@@ -269,14 +333,36 @@ fun YouTubeStudioScreen(
                                 viewModel.uploadApprovedVideoToYouTube(
                                     approvalItemId = item.id,
                                     videoPath = item.mediaUri.orEmpty(),
-                                    title = item.title,
-                                    description = "${item.caption}\n\n${item.hashtags}",
-                                    tagsCsv = item.hashtags,
-                                    privacyStatus = privacyStatus
+                                    title = editTitle,
+                                    description = "$editDesc\n\n$editTags",
+                                    tagsCsv = editTags,
+                                    privacyStatus = privacyStatus,
+                                    categoryId = categoryId,
+                                    thumbnailPath = item.thumbnailUri
                                 )
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                }
+            }
+
+            if (recentVideos.isNotEmpty()) {
+                item {
+                    Text("Recent Uploaded Videos (Live API)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                }
+                items(recentVideos, key = { it.id }) { vid ->
+                    NeonGlassCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(vid.title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "${vid.publishedAt} • Views: ${vid.views ?: "N/A"} • Likes: ${vid.likes ?: "N/A"} • Comments: ${vid.comments ?: "N/A"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                        vid.permalink?.let { link ->
+                            Text(link, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                        }
                     }
                 }
             }

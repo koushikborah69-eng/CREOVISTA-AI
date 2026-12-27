@@ -20,11 +20,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AddBox
 import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
@@ -59,6 +61,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.ui.CreatorViewModel
 import com.example.ui.navigation.NavRoutes
+import com.example.ui.screens.AccountManagerScreen
+import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.ApprovalCenterScreen
 import com.example.ui.screens.AutoPilotScreen
@@ -66,6 +70,7 @@ import com.example.ui.screens.ContentGeneratorScreen
 import com.example.ui.screens.CreateHubScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.FacebookStudioScreen
+import com.example.ui.screens.InstagramStudioScreen
 import com.example.ui.screens.OneClickVideoScreen
 import com.example.ui.screens.PhotoCreatorScreen
 import com.example.ui.screens.SettingsScreen
@@ -92,9 +97,9 @@ private data class TopLevelDestination(
 private val topLevelDestinations = listOf(
     TopLevelDestination(NavRoutes.DASHBOARD, R.string.nav_dashboard, Icons.Filled.Home, Icons.Outlined.Home, "nav_dashboard"),
     TopLevelDestination(NavRoutes.CREATE_HUB, R.string.nav_create, Icons.Filled.AddBox, Icons.Outlined.AddBox, "nav_create"),
+    TopLevelDestination(NavRoutes.AI_CHAT, R.string.nav_chat, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_chat"),
     TopLevelDestination(NavRoutes.APPROVAL_CENTER, R.string.nav_queue, Icons.Filled.CheckCircle, Icons.Outlined.CheckCircle, "nav_queue"),
-    TopLevelDestination(NavRoutes.ANALYTICS, R.string.nav_analytics, Icons.Filled.Analytics, Icons.Outlined.Analytics, "nav_analytics"),
-    TopLevelDestination(NavRoutes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
+    TopLevelDestination(NavRoutes.ANALYTICS, R.string.nav_analytics, Icons.Filled.Analytics, Icons.Outlined.Analytics, "nav_analytics")
 )
 
 class MainActivity : ComponentActivity() {
@@ -312,11 +317,32 @@ private fun AISocialCreatorRoot(viewModel: CreatorViewModel) {
                                 onOpenApprovalCenter = { navController.navigate(NavRoutes.APPROVAL_CENTER) }
                             )
                         }
+                        composable(NavRoutes.INSTAGRAM_STUDIO) {
+                            InstagramStudioScreen(
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                                onOpenApprovalCenter = { navController.navigate(NavRoutes.APPROVAL_CENTER) }
+                            )
+                        }
                         composable(NavRoutes.YOUTUBE_STUDIO) {
                             YouTubeStudioScreen(
                                 viewModel = viewModel,
                                 onBack = { navController.popBackStack() },
                                 onOpenApprovalCenter = { navController.navigate(NavRoutes.APPROVAL_CENTER) }
+                            )
+                        }
+                        composable(NavRoutes.AI_CHAT) {
+                            AiChatScreen(
+                                viewModel = viewModel,
+                                onBack = null,
+                                onNavigate = { route -> navController.navigate(route) }
+                            )
+                        }
+                        composable(NavRoutes.ACCOUNT_MANAGER) {
+                            AccountManagerScreen(
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                                onNavigate = { route -> navController.navigate(route) }
                             )
                         }
                         composable(NavRoutes.ANALYTICS) {
@@ -328,7 +354,7 @@ private fun AISocialCreatorRoot(viewModel: CreatorViewModel) {
                         composable(NavRoutes.SETTINGS) {
                             SettingsScreen(
                                 viewModel = viewModel,
-                                onBack = null,
+                                onBack = { navController.popBackStack() },
                                 onNavigate = { route -> navController.navigate(route) }
                             )
                         }

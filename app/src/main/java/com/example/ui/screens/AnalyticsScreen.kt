@@ -12,6 +12,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.model.PlatformInsightReport
 import com.example.ui.CreatorViewModel
 import com.example.ui.components.HonestBadge
 import com.example.ui.components.HonestNoticeBanner
@@ -45,10 +50,8 @@ fun AnalyticsScreen(
     onBack: (() -> Unit)? = null
 ) {
     val summary by viewModel.dashboardSummary.collectAsStateWithLifecycle()
-    val accounts by viewModel.connectedAccounts.collectAsStateWithLifecycle()
+    val reports by viewModel.platformInsightReports.collectAsStateWithLifecycle()
     val records by viewModel.publishingRecords.collectAsStateWithLifecycle()
-
-    val yt = remember(accounts) { accounts.firstOrNull { it.platform == "YOUTUBE" } }
     val fmt = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
 
     Column(
@@ -57,10 +60,14 @@ fun AnalyticsScreen(
             .background(VoidBg)
     ) {
         StudioTopBar(
-            title = "Analytics",
+            title = "Channel & Page Analytics",
             subtitle = "Real API data & local app activity only",
             onBack = onBack,
-            trailing = { HonestBadge("NO FAKE DATA", MintSuccess) }
+            trailing = {
+                IconButton(onClick = { viewModel.refreshAllConnectedStats() }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh connected analytics", tint = NeonCyan)
+                }
+            }
         )
 
         LazyColumn(
@@ -70,13 +77,12 @@ fun AnalyticsScreen(
         ) {
             item {
                 HonestNoticeBanner(
-                    text = "Only verified data from connected official APIs or local Room activity is shown. Unavailable external metrics are labeled \"Unavailable\" — never fabricated or zero-filled.",
+                    text = "Only verified data from connected official APIs or local Room activity is shown. Unavailable external metrics are labeled \"Unavailable\" — never fabricated or scraped.",
                     accentColor = MintSuccess,
                     backgroundColor = MintSuccess.copy(alpha = 0.08f)
                 )
             }
 
-            // Real Local Activity
             item { SectionHeader("Recorded Local App Activity") }
             item {
                 NeonGlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -89,32 +95,22 @@ fun AnalyticsScreen(
                 }
             }
 
-            // YouTube API Metrics (strictly honest!)
-            item { SectionHeader("YouTube (smooth ff gaming / smooth_ff009)") }
-            item {
-                NeonGlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    borderColor = if (yt?.isConnected == true) MintSuccess.copy(alpha = 0.4f) else AmberWarning.copy(alpha = 0.4f)
-                ) {
-                    val connected = yt?.isConnected == true
-                    MetricRow("Connection Status", if (connected) "Connected (OAuth)" else "Not connected")
-                    MetricRow(
-                        "Subscribers",
-                        if (connected && yt?.subscriberCountAvailable == true) yt.subscriberCount.toString() else "Unavailable"
+            reports.forEach { report ->
+                item(key = "hdr_${report.platform}") {
+                    SectionHeader(
+                        when (report.platform) {
+                            "YOUTUBE" -> "YouTube Channel Analysis"
+                            "FACEBOOK_PAGE" -> "Facebook Page Analysis"
+                            "INSTAGRAM" -> "Instagram Professional Analysis"
+                            else -> report.platform
+                        }
                     )
-                    MetricRow(
-                        "Total Channel Views",
-                        if (connected && yt?.viewCount != null) yt.viewCount.toString() else "Unavailable"
-                    )
-                    MetricRow(
-                        "Published Video Count",
-                        if (connected && yt?.videoCount != null) yt.videoCount.toString() else "Unavailable"
-                    )
-                    MetricRow("Likes / Reach / Engagement", "Unavailable (requires YouTube Analytics scope)")
+                }
+                item(key = "card_${report.platform}") {
+                    PlatformReportCard(report)
                 }
             }
 
-            // Facebook Metrics (strictly honest!)
             item { SectionHeader("Facebook Personal Professional Mode") }
             item {
                 NeonGlassCard(modifier = Modifier.fillMaxWidth(), borderColor = AmberWarning.copy(alpha = 0.4f)) {
@@ -151,14 +147,53 @@ fun AnalyticsScreen(
 }
 
 @Composable
+private fun PlatformReportCard(report: PlatformInsightReport) {
+    NeonGlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        borderColor = if (report.isConnected) MintSuccess.copy(alpha = 0.4f) else AmberWarning.copy(alpha = 0.4f)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(report.accountTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            HonestBadge(
+                text = if (report.isConnected) "LIVE API" else "UNAVAILABLE",
+                accentColor = if (report.isConnected) MintSuccess else AmberWarning
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        MetricRow(report.primaryMetricLabel, report.primaryMetricValue?.toString() ?: "Unavailable")
+        MetricRow(report.secondaryMetricLabel, report.secondaryMetricValue?.toString() ?: "Unavailable")
+        MetricRow(report.contentCountLabel, report.contentCount?.toString() ?: "Unavailable")
+        MetricRow("Engagement Rate", report.engagementRateLabel)
+        if (!report.bestContentTitle.isNullOrBlank()) {
+            MetricRow("Top Recent Content", report.bestContentTitle.take(28))
+        }
+        Spacer(Modifier.height(6.dp))
+        Text("Trend: ${report.trendSummary}", style = MaterialTheme.typography.bodySmall, color = NeonCyan)
+        Spacer(Modifier.height(4.dp))
+        Text("Schedule: ${report.recommendedSchedule}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        if (report.suggestions.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            report.suggestions.forEach { tip ->
+                Text("• $tip", style = MaterialTheme.typography.labelSmall, color = NeonViolet)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(report.honestyNote, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+    }
+}
+
+@Composable
 private fun MetricRow(label: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 5.dp),
+            .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = TextSecondary, modifier = Modifier.weight(1f))
         Text(
             value,
             style = MaterialTheme.typography.labelLarge,

@@ -188,4 +188,44 @@ class CreatorRepositoryAndDatabaseTest {
         assertTrue(updatedSettings.lastRunAt != null)
         assertTrue(updatedSettings.lastRunSummary.contains("10 draft"))
     }
+
+    @Test
+    fun `v1_1 seeds facebook page and instagram accounts and persists chat messages`() = runTest {
+        assertNotNull(repo.getConnectedAccount("FACEBOOK_PAGE"))
+        assertNotNull(repo.getConnectedAccount("INSTAGRAM"))
+
+        repo.saveChatMessage(
+            com.example.data.local.entities.ChatMessage(
+                role = "USER",
+                text = "Create an Assamese comedy Reel"
+            )
+        )
+        val messages = repo.chatMessages.first()
+        assertEquals(1, messages.size)
+        assertEquals("Create an Assamese comedy Reel", messages.first().text)
+
+        repo.clearChat()
+        assertTrue(repo.chatMessages.first().isEmpty())
+    }
+
+    @Test
+    fun `three platform pack creates youtube instagram and facebook page pending items`() = runTest {
+        val ids = repo.prepareThreePlatformPack(
+            topic = "Bihu Comedy",
+            language = CreatorLanguage.ASSAMESE,
+            category = com.example.domain.model.ContentCategory.COMEDY
+        )
+        assertEquals(3, ids.size)
+        val queued = repo.approvals.first()
+        assertEquals(3, queued.size)
+        assertEquals(
+            setOf(
+                TargetPlatform.YOUTUBE.name,
+                TargetPlatform.INSTAGRAM.name,
+                TargetPlatform.FACEBOOK_PAGE.name
+            ),
+            queued.map { it.platform }.toSet()
+        )
+        assertTrue(queued.all { it.status == ApprovalStatus.PENDING.name })
+    }
 }

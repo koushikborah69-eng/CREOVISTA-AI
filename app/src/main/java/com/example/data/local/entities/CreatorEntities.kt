@@ -65,7 +65,7 @@ data class ApprovalItem(
     val title: String,
     val caption: String,
     val hashtags: String,
-    val platform: String, // YOUTUBE, FACEBOOK, BOTH
+    val platform: String, // YOUTUBE, FACEBOOK, FACEBOOK_PAGE, INSTAGRAM, BOTH, ALL_PLATFORMS
     val mediaType: String, // VIDEO, PHOTO, TEXT
     val mediaUri: String? = null,
     val thumbnailUri: String? = null,
@@ -83,7 +83,7 @@ data class PublishingRecord(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val approvalItemId: Long? = null,
     val platform: String,
-    val action: String, // APPROVE, REJECT, EDIT, SHARE_INTENT, YOUTUBE_UPLOAD, EXPORT_MP4, EXPORT_PHOTO
+    val action: String, // APPROVE, REJECT, EDIT, SHARE_INTENT, YOUTUBE_UPLOAD, FACEBOOK_PAGE_PUBLISH, INSTAGRAM_PUBLISH, EXPORT_MP4, EXPORT_PHOTO
     val status: String, // SUCCESS, FAILED, USER_ACTION_REQUIRED
     val remoteVideoId: String? = null,
     val remoteUrl: String? = null,
@@ -110,7 +110,7 @@ data class AutoPilotSettings(
 
 @Entity(tableName = "connected_accounts")
 data class ConnectedAccount(
-    @PrimaryKey val platform: String, // YOUTUBE, FACEBOOK
+    @PrimaryKey val platform: String, // YOUTUBE, FACEBOOK, FACEBOOK_PAGE, INSTAGRAM
     val accountDisplayName: String,
     val handleOrMode: String,
     val isConnected: Boolean = false,
@@ -121,7 +121,11 @@ data class ConnectedAccount(
     val subscriberCountAvailable: Boolean = false,
     val subscriberCount: Long? = null,
     val videoCount: Long? = null,
-    val viewCount: Long? = null
+    val viewCount: Long? = null,
+    val tokenExpiresAt: Long? = null,
+    val accountType: String = "",
+    val followersOrReachLabel: String = "",
+    val recentSummaryJson: String = ""
 )
 
 @Entity(tableName = "content_templates")
@@ -134,4 +138,16 @@ data class ContentTemplate(
     val bodyPattern: String,
     val hashtagsPattern: String,
     val isBuiltIn: Boolean = true
+)
+
+@Entity(tableName = "chat_messages")
+data class ChatMessage(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val role: String, // USER, ASSISTANT
+    val text: String,
+    val sourceLabel: String = "Offline Rule Engine",
+    val actionRoute: String? = null,
+    val actionLabel: String? = null,
+    val statusBadge: String = "INFO", // INFO, DONE, NEEDS_SETUP, ERROR
+    val createdAt: Long = System.currentTimeMillis()
 )

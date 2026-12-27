@@ -8,6 +8,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.local.dao.ApprovalItemDao
 import com.example.data.local.dao.AutoPilotSettingsDao
+import com.example.data.local.dao.ChatMessageDao
 import com.example.data.local.dao.ConnectedAccountDao
 import com.example.data.local.dao.ContentDraftDao
 import com.example.data.local.dao.ContentTemplateDao
@@ -16,6 +17,7 @@ import com.example.data.local.dao.MediaProjectDao
 import com.example.data.local.dao.PublishingRecordDao
 import com.example.data.local.entities.ApprovalItem
 import com.example.data.local.entities.AutoPilotSettings
+import com.example.data.local.entities.ChatMessage
 import com.example.data.local.entities.ConnectedAccount
 import com.example.data.local.entities.ContentDraft
 import com.example.data.local.entities.ContentTemplate
@@ -35,9 +37,10 @@ import kotlinx.coroutines.launch
         PublishingRecord::class,
         AutoPilotSettings::class,
         ConnectedAccount::class,
-        ContentTemplate::class
+        ContentTemplate::class,
+        ChatMessage::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -49,17 +52,35 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun autoPilotSettingsDao(): AutoPilotSettingsDao
     abstract fun connectedAccountDao(): ConnectedAccountDao
     abstract fun contentTemplateDao(): ContentTemplateDao
+    abstract fun chatMessageDao(): ChatMessageDao
 
     companion object {
         const val DB_NAME = "ai_social_creator.db"
 
         /**
-         * Example explicit migration hook preserved for future schema evolution.
-         * Never use destructive migrations silently for user-authored drafts/history.
+         * Explicit non-destructive migration preserving all v1 user drafts, projects,
+         * approvals, publishing records, and connected accounts.
          */
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                // Reserved for future schema upgrades without losing user records.
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `chat_messages` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `sourceLabel` TEXT NOT NULL,
+                        `actionRoute` TEXT,
+                        `actionLabel` TEXT,
+                        `statusBadge` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("ALTER TABLE `connected_accounts` ADD COLUMN `tokenExpiresAt` INTEGER")
+                db.execSQL("ALTER TABLE `connected_accounts` ADD COLUMN `accountType` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `connected_accounts` ADD COLUMN `followersOrReachLabel` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `connected_accounts` ADD COLUMN `recentSummaryJson` TEXT NOT NULL DEFAULT ''")
             }
         }
 
@@ -96,6 +117,7 @@ abstract class AppDatabase : RoomDatabase() {
                         accountDisplayName = "smooth ff gaming",
                         handleOrMode = "smooth_ff009",
                         isConnected = false,
+                        accountType = "YouTube Channel",
                         statusMessage = "Not connected — Google OAuth Client ID required"
                     )
                 )
@@ -107,12 +129,43 @@ abstract class AppDatabase : RoomDatabase() {
                         accountDisplayName = "Facebook Personal Profile",
                         handleOrMode = "Professional Mode (Share Intent)",
                         isConnected = false,
+                        accountType = "Personal Profile",
                         statusMessage = "Official Android Share Intent ready — user confirms Share"
+                    )
+                )
+            }
+            if (db.connectedAccountDao().getByPlatform("FACEBOOK_PAGE") == null) {
+                db.connectedAccountDao().upsert(
+                    ConnectedAccount(
+                        platform = "FACEBOOK_PAGE",
+                        accountDisplayName = "Facebook Page",
+                        handleOrMode = "Meta Graph API v21.0",
+                        isConnected = false,
+                        accountType = "Page",
+                        statusMessage = "Not connected — Meta App ID & Page permissions required"
+                    )
+                )
+            }
+            if (db.connectedAccountDao().getByPlatform("INSTAGRAM") == null) {
+                db.connectedAccountDao().upsert(
+                    ConnectedAccount(
+                        platform = "INSTAGRAM",
+                        accountDisplayName = "Instagram Professional",
+                        handleOrMode = "Instagram Login API",
+                        isConnected = false,
+                        accountType = "Creator / Business",
+                        statusMessage = "Not connected — Instagram App ID required (no FB Page link needed)"
                     )
                 )
             }
             if (db.contentTemplateDao().count() == 0) {
                 db.contentTemplateDao().insertAll(defaultTemplates())
+            } else {
+                // Ensure newly added v1.1 Comedy templates exist after migration.
+                val existingComedy = db.contentTemplateDao().findMatching("as", "SCRIPT", "COMEDY")
+                if (existingComedy.none { it.category == "COMEDY" }) {
+                    db.contentTemplateDao().insertAll(comedyAndExtraTemplates())
+                }
             }
         }
 
@@ -127,8 +180,78 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        fun comedyAndExtraTemplates(): List<ContentTemplate> = listOf(
+            // ENGLISH — Comedy
+            ContentTemplate(
+                languageCode = "en",
+                category = "COMEDY",
+                contentKind = "CAPTION",
+                titlePattern = "{topic} — Wait For The Twist!",
+                bodyPattern = "When you try to act serious during {topic} and life immediately humbles you. Tag that one friend who does this every single time!",
+                hashtagsPattern = "#ComedyReels #Relatable #FunnyShorts #DesiComedy #CreatorLife #Reels"
+            ),
+            ContentTemplate(
+                languageCode = "en",
+                category = "COMEDY",
+                contentKind = "SCRIPT",
+                titlePattern = "Comedy Reel Script: {topic}",
+                bodyPattern = "[0-3s Hook] Me pretending I have everything under control during {topic}...\n[3-12s Setup] Confident face, calm plan, zero worries.\n[12-22s Punchline] Three seconds later — total chaos and instant regret!\n[22-30s CTA] Tell me your funniest {topic} fail in the comments and follow for more laughs!",
+                hashtagsPattern = "#ComedyScript #FunnyReels #RelatableComedy #Shorts"
+            ),
+            // HINDI — Comedy & Description
+            ContentTemplate(
+                languageCode = "hi",
+                category = "COMEDY",
+                contentKind = "CAPTION",
+                titlePattern = "{topic} — हंसी रोक के दिखाओ!",
+                bodyPattern = "जब {topic} में सब कुछ सही चल रहा हो और अचानक दोस्त का कॉल आ जाए! उस दोस्त को टैग करो जो हमेशा ऐसा ही करता है।",
+                hashtagsPattern = "#HindiComedy #DesiComedy #FunnyReels #RelatableHindi #ShortsHindi #Laugh"
+            ),
+            ContentTemplate(
+                languageCode = "hi",
+                category = "COMEDY",
+                contentKind = "SCRIPT",
+                titlePattern = "कॉमेडी रील स्क्रिप्ट: {topic}",
+                bodyPattern = "[0-3 सेकंड हुक] जब मैं सोचता हूं कि {topic} आज बिल्कुल परफेक्ट होगा...\n[3-12 सेकंड सेटअप] पूरा कॉन्फिडेंस, स्टाइलिश एंट्री और बड़ा प्लान।\n[12-22 सेकंड पंचलाइन] और ठीक अगले ही पल पूरा प्लान हवा में उड़ गया!\n[22-30 सेकंड अपील] अपना सबसे मजेदार {topic} किस्सा कमेंट करो और फॉलो करना मत भूलना!",
+                hashtagsPattern = "#ComedyHindi #FunnyShorts #DesiReels #HindiCreator"
+            ),
+            ContentTemplate(
+                languageCode = "hi",
+                category = "ALL",
+                contentKind = "DESCRIPTION",
+                titlePattern = "यूट्यूब डिस्क्रिप्शन: {topic}",
+                bodyPattern = "नमस्कार दोस्तों! इस वीडियो में देखिए {topic} से जुड़ी खास झलकियाँ।\n\nइस वीडियो में शामिल:\n- तेज़ एडिट और साफ़ स्टोरी\n- आसान टिप्स और असली अनुभव\n\nपसंद आए तो लाइक, शेयर और सब्सक्राइब ज़रूर करें। नोट: यह विवरण ऑफ़लाइन टेम्पलेट से तैयार किया गया है।",
+                hashtagsPattern = "#HindiCreator #YouTubeIndia #ShortsHindi #SmoothFF009"
+            ),
+            // ASSAMESE — Comedy & Description
+            ContentTemplate(
+                languageCode = "as",
+                category = "COMEDY",
+                contentKind = "CAPTION",
+                titlePattern = "{topic} — হাঁহি ৰখাই দেখুৱাওক!",
+                bodyPattern = "{topic} ৰ সময়ত আমি সকলোৱে এনেকুৱা পৰিস্থিতিত পৰিছোঁ! সেই বন্ধুটোক টেগ কৰক যিজনে সদায় এইটোৱেই কৰে। লাইক আৰু শ্বেয়াৰ কৰিবলৈ নাপাহৰিব!",
+                hashtagsPattern = "#AssameseComedy #AxomiyaComedy #AssamReels #FunnyAssam #NortheastIndia #Axom"
+            ),
+            ContentTemplate(
+                languageCode = "as",
+                category = "COMEDY",
+                contentKind = "SCRIPT",
+                titlePattern = "অসমীয়া কমেডী ৰীল স্ক্ৰিপ্ট: {topic}",
+                bodyPattern = "[০-৩ চেকেণ্ড হুক] মই যেতিয়া ভাবোঁ {topic} আজি একেবাৰে পাৰফেক্ট হ’ব...\n[৩-১২ চেকেণ্ড আৰম্ভণি] সম্পূৰ্ণ কনফিডেন্স, ধুনীয়া প্লেন আৰু ডাঙৰ আশা।\n[১২-২২ চেকেণ্ড পাঞ্চলাইন] ঠিক তাৰ ২ চেকেণ্ড পাছতে... সকলো উলট-পালট! এনেকুৱা আপোনাৰ লগতো হৈছেনে?\n[২২-৩০ চেকেণ্ড শেষ] আপোনাৰ আটাইতকৈ মজাৰ {topic} অভিজ্ঞতা কমেন্টত লিখক আৰু ফলো কৰক!",
+                hashtagsPattern = "#AssameseComedy #AssamReels #Axom #AssameseCreator #Shorts"
+            ),
+            ContentTemplate(
+                languageCode = "as",
+                category = "ALL",
+                contentKind = "DESCRIPTION",
+                titlePattern = "ইউটিউব বিৱৰণ: {topic}",
+                bodyPattern = "নমস্কাৰ বন্ধুসকল! এই ভিডিঅ’টোত আমি আলোচনা কৰিছোঁ {topic} ৰ বিষয়ে।\n\nভিডিঅ’ত পাব:\n- সহজ আৰু মনোৰঞ্জক উপস্থাপনা\n- বাস্তৱ অভিজ্ঞতা আৰু টিপছ\n\nভাল লাগিলে লাইক, কমেন্ট, শ্বেয়াৰ আৰু ছাবস্ক্ৰাইব কৰিব। টোকা: এই বিৱৰণ অফলাইন টেমপ্লেটৰ সহায়ত প্ৰস্তুত কৰা হৈছে।",
+                hashtagsPattern = "#Assam #AssameseCreator #YouTubeAssam #SmoothFF009"
+            )
+        )
+
         fun defaultTemplates(): List<ContentTemplate> = listOf(
-            // ENGLISH — Captions
+            // ENGLISH — Captions & Core
             ContentTemplate(
                 languageCode = "en",
                 category = "GAMING",
@@ -293,6 +416,6 @@ abstract class AppDatabase : RoomDatabase() {
                 bodyPattern = "{topic} • নতুন ভিডিঅ’ আহি আছে!",
                 hashtagsPattern = "#AssamesePost #AssamCreator #{topicTag}"
             )
-        )
+        ) + comedyAndExtraTemplates()
     }
 }

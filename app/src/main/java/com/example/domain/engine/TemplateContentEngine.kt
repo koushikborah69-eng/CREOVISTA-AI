@@ -1,11 +1,15 @@
 package com.example.domain.engine
 
 import com.example.data.local.entities.ContentTemplate
+import com.example.domain.model.AspectRatioPreset
 import com.example.domain.model.ContentCategory
 import com.example.domain.model.ContentKind
 import com.example.domain.model.CreatorLanguage
 import com.example.domain.model.GeneratedContentResult
+import com.example.domain.model.MediaAnalysisSummary
 import com.example.domain.model.SubtitleCue
+import com.example.domain.model.VideoClipItem
+import java.util.Locale
 
 /**
  * Honest offline rule-based / template content generator.
@@ -41,11 +45,12 @@ object TemplateContentEngine {
 
         val rawTitle = match?.titlePattern ?: fallbackTitle(language, kind)
         val rawBody = match?.bodyPattern ?: fallbackBody(language, kind)
-        val rawHashtags = match?.hashtagsPattern ?: fallbackHashtags(language)
+        val rawHashtags = match?.hashtagsPattern ?: fallbackHashtags(language, category)
 
         val title = applyTokens(rawTitle, cleanTopic, topicTag)
         val body = applyTokens(rawBody, cleanTopic, topicTag)
         val hashtags = applyTokens(rawHashtags, cleanTopic, topicTag)
+        val keywords = buildKeywords(cleanTopic, language, category)
         val cues = if (kind == ContentKind.SCRIPT || kind == ContentKind.CAPTION) {
             buildSubtitleCuesFromScript(body)
         } else {
@@ -60,9 +65,74 @@ object TemplateContentEngine {
             title = title,
             body = body,
             hashtags = hashtags,
+            keywords = keywords,
             subtitleCues = cues,
             sourceLabel = SOURCE_LABEL
         )
+    }
+
+    /**
+     * Rule-based inspection of user-selected local clips for One-Click Video Creator.
+     * Honestly reflects actual clip count, video/photo mix, and durations.
+     */
+    fun analyzeSelectedClips(clips: List<VideoClipItem>): MediaAnalysisSummary {
+        val videoCount = clips.count { it.isVideo }
+        val photoCount = clips.count { !it.isVideo }
+        val totalDurationMs = clips.sumOf { it.effectiveDurationMs }
+        val recommendedAspect = when {
+            clips.isEmpty() -> AspectRatioPreset.VERTICAL_9_16
+            totalDurationMs <= 60_000L -> AspectRatioPreset.VERTICAL_9_16
+            else -> AspectRatioPreset.HORIZONTAL_16_9
+        }
+        val pacingLabel = when {
+            clips.isEmpty() -> "No media selected"
+            totalDurationMs <= 15_000L -> "Fast hook pacing (Reels/Shorts ideal)"
+            totalDurationMs <= 45_000L -> "Balanced story pacing"
+            totalDurationMs <= 60_000L -> "Full 60s Short / Reel length"
+            else -> "Long-form YouTube length (>60s)"
+        }
+        val suggestedHook = when {
+            videoCount > 0 && photoCount > 0 -> "Open with your sharpest video clip (3s), then transition through photos."
+            videoCount >= 3 -> "Put the highest-energy clip first as a 3-second hook before the main story."
+            photoCount > 0 && videoCount == 0 -> "Add a punchy voiceover and headline so your photo reel stays dynamic."
+            else -> "Select 1–5 clips or photos from your phone to start."
+        }
+        return MediaAnalysisSummary(
+            clipCount = clips.size,
+            videoCount = videoCount,
+            photoCount = photoCount,
+            totalDurationMs = totalDurationMs,
+            recommendedAspect = recommendedAspect,
+            suggestedHook = suggestedHook,
+            pacingLabel = pacingLabel
+        )
+    }
+
+    fun buildKeywords(
+        topic: String,
+        language: CreatorLanguage,
+        category: ContentCategory
+    ): String {
+        val langKeywords = when (language) {
+            CreatorLanguage.ASSAMESE -> listOf("assamese creator", "axom", "assam reels", "assamese shorts")
+            CreatorLanguage.HINDI -> listOf("hindi creator", "desi reels", "shorts hindi", "india creator")
+            CreatorLanguage.ENGLISH -> listOf("short video", "creator tips", "reels", "youtube shorts")
+        }
+        val catKeywords = when (category) {
+            ContentCategory.COMEDY -> listOf("funny reel", "comedy skit", "relatable comedy")
+            ContentCategory.GAMING -> listOf("gameplay highlight", "clutch play", "mobile gaming")
+            ContentCategory.VLOG -> listOf("daily vlog", "lifestyle", "storytime")
+            ContentCategory.MOTIVATION -> listOf("daily motivation", "mindset", "inspiration")
+            ContentCategory.TECH -> listOf("tech tips", "android tips", "review")
+            ContentCategory.FESTIVAL -> listOf("assam culture", "festival celebration", "bihu")
+            ContentCategory.TUTORIAL -> listOf("how to", "quick tutorial", "tips")
+            ContentCategory.ALL -> listOf("trending", "daily content")
+        }
+        return (listOf(topic.lowercase(Locale.US)) + catKeywords + langKeywords)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(", ")
     }
 
     /**
@@ -105,7 +175,7 @@ object TemplateContentEngine {
         val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
         val minutes = totalSeconds / 60L
         val seconds = totalSeconds % 60L
-        return String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds)
+        return String.format(Locale.US, "%02d:%02d", minutes, seconds)
     }
 
     private fun applyTokens(pattern: String, topic: String, topicTag: String): String =
@@ -115,26 +185,38 @@ object TemplateContentEngine {
 
     private fun defaultTopicFor(language: CreatorLanguage, category: ContentCategory): String =
         when (language) {
-            CreatorLanguage.ENGLISH -> if (category == ContentCategory.GAMING) "Final Zone Clutch" else "Daily Creator Tip"
-            CreatorLanguage.HINDI -> if (category == ContentCategory.GAMING) "फाइनल ज़ोन क्लच" else "डेली क्रिएटर टिप"
-            CreatorLanguage.ASSAMESE -> if (category == ContentCategory.GAMING) "ফাইনেল জ’ন ক্লাচ" else "দৈনিক ক্ৰিয়েটৰ টিপ"
+            CreatorLanguage.ENGLISH -> when (category) {
+                ContentCategory.GAMING -> "Final Zone Clutch"
+                ContentCategory.COMEDY -> "Friend Always Late"
+                else -> "Daily Creator Tip"
+            }
+            CreatorLanguage.HINDI -> when (category) {
+                ContentCategory.GAMING -> "फाइनल ज़ोन क्लच"
+                ContentCategory.COMEDY -> "दोस्त का बहाना"
+                else -> "डेली क्रिएटर टिप"
+            }
+            CreatorLanguage.ASSAMESE -> when (category) {
+                ContentCategory.GAMING -> "ফাইনেল জ’ন ক্লাচ"
+                ContentCategory.COMEDY -> "বন্ধুৰ আড্ডা কমেডী"
+                else -> "দৈনিক ক্ৰিয়েটৰ টিপ"
+            }
         }
 
-    private fun fallbackTitle(language: CreatorLanguage, kind: ContentKind): String = when (language) {
-        CreatorLanguage.ENGLISH -> "{topic} — ${kind.displayName}"
-        CreatorLanguage.HINDI -> "{topic} — ${kind.displayName}"
-        CreatorLanguage.ASSAMESE -> "{topic} — ${kind.displayName}"
-    }
+    private fun fallbackTitle(language: CreatorLanguage, kind: ContentKind): String =
+        "{topic} — ${kind.displayName}"
 
     private fun fallbackBody(language: CreatorLanguage, kind: ContentKind): String = when (language) {
-        CreatorLanguage.ENGLISH -> "Ready-to-edit offline ${kind.displayName.lowercase()} for {topic}. Share your thoughts below and follow for daily updates!"
+        CreatorLanguage.ENGLISH -> "Ready-to-edit offline ${kind.displayName.lowercase(Locale.US)} for {topic}. Share your thoughts below and follow for daily updates!"
         CreatorLanguage.HINDI -> "{topic} के लिए ऑफलाइन टेम्पलेट ${kind.displayName}। अपनी राय कमेंट में लिखें और रोज़ाना अपडेट के लिए फॉलो करें!"
         CreatorLanguage.ASSAMESE -> "{topic} ৰ বাবে অফলাইন টেমপ্লেট ${kind.displayName}। আপোনাৰ মতামত কমেন্টত জনাওক আৰু দৈনিক আপডেটৰ বাবে ফলো কৰক!"
     }
 
-    private fun fallbackHashtags(language: CreatorLanguage): String = when (language) {
-        CreatorLanguage.ENGLISH -> "#{topicTag} #Creator #Shorts #Reels #SmoothFF"
-        CreatorLanguage.HINDI -> "#{topicTag} #HindiCreator #Shorts #FreeFireHindi #SmoothFF"
-        CreatorLanguage.ASSAMESE -> "#{topicTag} #AssameseCreator #Assam #Axom #SmoothFF"
+    private fun fallbackHashtags(language: CreatorLanguage, category: ContentCategory): String {
+        val catTag = if (category == ContentCategory.COMEDY) "#Comedy #FunnyReels " else ""
+        return when (language) {
+            CreatorLanguage.ENGLISH -> "$catTag#{topicTag} #Creator #Shorts #Reels #SmoothFF"
+            CreatorLanguage.HINDI -> "$catTag#{topicTag} #HindiCreator #Shorts #DesiReels #SmoothFF"
+            CreatorLanguage.ASSAMESE -> "$catTag#{topicTag} #AssameseCreator #Assam #Axom #SmoothFF"
+        }
     }
 }

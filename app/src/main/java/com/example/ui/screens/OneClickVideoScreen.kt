@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
@@ -42,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,8 +53,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.engine.TemplateContentEngine
 import com.example.domain.model.AspectRatioPreset
+import com.example.domain.model.ContentCategory
+import com.example.domain.model.ContentKind
 import com.example.domain.model.CreatorLanguage
 import com.example.domain.model.ExportState
+import com.example.domain.model.MediaType
 import com.example.domain.model.TargetPlatform
 import com.example.domain.model.VideoClipItem
 import com.example.domain.model.VideoTemplateStyle
@@ -68,9 +73,11 @@ import com.example.ui.theme.CoralError
 import com.example.ui.theme.MintSuccess
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonViolet
+import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VoidBg
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 @Composable
@@ -80,30 +87,42 @@ fun OneClickVideoScreen(
     onOpenApprovalCenter: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val ttsStatus by viewModel.ttsStatus.collectAsStateWithLifecycle()
 
     val selectedClips = remember { mutableStateListOf<VideoClipItem>() }
     var projectTitle by remember { mutableStateOf("Daily Creator Short") }
+    var topicInput by remember { mutableStateOf("") }
     var selectedAspect by remember { mutableStateOf(AspectRatioPreset.VERTICAL_9_16) }
     var selectedStyle by remember { mutableStateOf(VideoTemplateStyle.NEON_PULSE) }
-    var selectedLanguage by remember { mutableStateOf(CreatorLanguage.ENGLISH) }
-    var selectedPlatform by remember { mutableStateOf(TargetPlatform.BOTH) }
+    var selectedLanguage by remember { mutableStateOf(CreatorLanguage.ASSAMESE) }
+    var selectedCategory by remember { mutableStateOf(ContentCategory.COMEDY) }
+    var selectedPlatform by remember { mutableStateOf(TargetPlatform.ALL_PLATFORMS) }
     var captionOverlay by remember { mutableStateOf("Watch till the end!") }
     var scriptText by remember { mutableStateOf("") }
+    var generatedHashtags by remember { mutableStateOf("#Shorts #Reels #SmoothFF") }
+    var generatedKeywords by remember { mutableStateOf("") }
     var bgMusicUri by remember { mutableStateOf<String?>(null) }
     var bgMusicName by remember { mutableStateOf("None selected") }
     var voiceoverPath by remember { mutableStateOf<String?>(null) }
 
-    val subtitleCues = remember(scriptText) {
+    val mediaAnalysis = remember(selectedClips.size, selectedClips.map { it.durationMs }.sum()) {
+        TemplateContentEngine.analyzeSelectedClips(selectedClips)
+    }
+
+    val subtitleCues = remember(scriptText, mediaAnalysis.totalDurationMs) {
         if (scriptText.isBlank()) emptyList()
-        else TemplateContentEngine.buildSubtitleCuesFromScript(scriptText)
+        else TemplateContentEngine.buildSubtitleCuesFromScript(
+            scriptText,
+            mediaAnalysis.totalDurationMs.coerceAtLeast(15_000L)
+        )
     }
 
     val mediaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(10)
     ) { uris ->
-        uris.forEachIndexed { idx, uri ->
+        uris.forEach { uri ->
             val mime = context.contentResolver.getType(uri).orEmpty()
             val isVideo = mime.startsWith("video/")
             val duration = viewModel.resolveClipDurationMs(uri.toString(), isVideo)
@@ -143,7 +162,7 @@ fun OneClickVideoScreen(
     ) {
         StudioTopBar(
             title = "One-Click Video Create",
-            subtitle = "Local Media3 MP4 assembly",
+            subtitle = "Auto-script, analyze & Media3 MP4 export",
             onBack = onBack,
             trailing = { HonestBadge("OFFLINE", NeonCyan) }
         )
@@ -155,13 +174,13 @@ fun OneClickVideoScreen(
         ) {
             item {
                 HonestNoticeBanner(
-                    text = "Assembles your real photos/videos using Media3 Transformer with overlays, TTS audio, and MP4 export to Movies/AI Social Creator. Does not claim generative AI video synthesis.",
+                    text = "Analyzes and assembles your real phone photos/videos locally with Media3 Transformer, auto-scripts, timed subtitles, and permitted music. Does NOT synthesize fake footage.",
                     accentColor = NeonCyan,
                     backgroundColor = NeonCyan.copy(alpha = 0.08f)
                 )
             }
 
-            // 1. Pick media
+            // 1. Pick media & analysis
             item {
                 NeonGlassCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -172,8 +191,8 @@ fun OneClickVideoScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("1. Select Photos & Videos", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                             Text(
-                                "${selectedClips.size} clip(s) arranged automatically",
-                                style = MaterialTheme.typography.bodyMedium,
+                                "${mediaAnalysis.videoCount} video(s), ${mediaAnalysis.photoCount} photo(s) • ${TemplateContentEngine.formatTimestamp(mediaAnalysis.totalDurationMs)}",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
                         }
@@ -193,12 +212,18 @@ fun OneClickVideoScreen(
                     }
 
                     if (selectedClips.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
+                        HonestNoticeBanner(
+                            text = "Analysis: ${mediaAnalysis.pacingLabel}. Recommended: ${mediaAnalysis.recommendedAspect.ratioLabel}. ${mediaAnalysis.suggestedHook}",
+                            accentColor = MintSuccess,
+                            backgroundColor = MintSuccess.copy(alpha = 0.08f)
+                        )
+                        Spacer(Modifier.height(8.dp))
                         selectedClips.forEachIndexed { index, clip ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
+                                    .padding(vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 HonestBadge("${index + 1}", if (clip.isVideo) NeonCyan else NeonViolet)
@@ -218,10 +243,85 @@ fun OneClickVideoScreen(
                 }
             }
 
-            // 2. Title, Template, Aspect Ratio
+            // 2. Auto-Generate Script, Title, Hashtags & Keywords
             item {
                 NeonGlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text("2. Template & Aspect Ratio", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    Text("2. Auto-Script & Platform Metadata", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CreatorLanguage.entries.forEach { lang ->
+                            FilterChip(
+                                selected = selectedLanguage == lang,
+                                onClick = { selectedLanguage = lang },
+                                label = { Text(lang.displayName) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            ContentCategory.COMEDY,
+                            ContentCategory.GAMING,
+                            ContentCategory.VLOG,
+                            ContentCategory.FESTIVAL,
+                            ContentCategory.MOTIVATION
+                        ).forEach { cat ->
+                            FilterChip(
+                                selected = selectedCategory == cat,
+                                onClick = { selectedCategory = cat },
+                                label = { Text(cat.displayName) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = topicInput,
+                        onValueChange = { topicInput = it },
+                        label = { Text("Topic / Idea (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val res = viewModel.generateInlineResult(
+                                    topic = topicInput,
+                                    language = selectedLanguage,
+                                    category = selectedCategory,
+                                    kind = ContentKind.SCRIPT
+                                )
+                                projectTitle = res.title
+                                scriptText = res.body
+                                generatedHashtags = res.hashtags
+                                generatedKeywords = res.keywords
+                                captionOverlay = res.title.take(44)
+                                viewModel.showMessage("Generated script, title, hashtags & keywords (offline rule-based).")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("auto_generate_script_btn")
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, null, tint = NeonCyan)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Auto-Generate Script, Hashtags & Keywords", color = NeonCyan)
+                    }
+                    if (generatedKeywords.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Keywords: $generatedKeywords", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    }
+                }
+            }
+
+            // 3. Title, Template, Aspect Ratio
+            item {
+                NeonGlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Text("3. Platform Format & Style", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = projectTitle,
@@ -230,7 +330,7 @@ fun OneClickVideoScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -247,7 +347,7 @@ fun OneClickVideoScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -260,12 +360,17 @@ fun OneClickVideoScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        TargetPlatform.entries.forEach { platform ->
+                        listOf(
+                            TargetPlatform.ALL_PLATFORMS,
+                            TargetPlatform.YOUTUBE,
+                            TargetPlatform.INSTAGRAM,
+                            TargetPlatform.FACEBOOK_PAGE
+                        ).forEach { platform ->
                             FilterChip(
                                 selected = selectedPlatform == platform,
                                 onClick = { selectedPlatform = platform },
@@ -276,23 +381,10 @@ fun OneClickVideoScreen(
                 }
             }
 
-            // 3. Language, Overlay Caption & Script Subtitles
+            // 4. Overlay & Subtitle cues
             item {
                 NeonGlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text("3. Captions & Subtitles (HI / AS / EN)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CreatorLanguage.entries.forEach { lang ->
-                            FilterChip(
-                                selected = selectedLanguage == lang,
-                                onClick = { selectedLanguage = lang },
-                                label = { Text(lang.displayName) }
-                            )
-                        }
-                    }
+                    Text("4. Overlay, Script & Subtitles", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = captionOverlay,
@@ -314,15 +406,15 @@ fun OneClickVideoScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Filled.Subtitles, null, tint = NeonCyan)
                             Text(
-                                "${subtitleCues.size} timed subtitle cue(s) generated",
+                                "${subtitleCues.size} timed subtitle cue(s)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = NeonCyan
                             )
                         }
-                        subtitleCues.take(3).forEach { cue ->
+                        subtitleCues.take(4).forEach { cue ->
                             Text(
                                 "${TemplateContentEngine.formatTimestamp(cue.startMs)} → ${cue.text}",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
                         }
@@ -330,10 +422,10 @@ fun OneClickVideoScreen(
                 }
             }
 
-            // 4. Audio: TTS Voiceover & Background Music
+            // 5. Audio: TTS Voiceover & Permitted Background Music
             item {
                 NeonGlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text("4. Audio (Free TTS + Music)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    Text("5. Audio (Free TTS + Permitted Music)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -342,7 +434,7 @@ fun OneClickVideoScreen(
                         OutlinedButton(
                             onClick = {
                                 val text = scriptText.ifBlank { captionOverlay }
-                                voiceoverPath = viewModel.ttsEngine.synthesizeToWav(text, selectedLanguage)
+                                voiceoverPath = viewModel.ttsEngine.synthesizeToWav(text, selectedLanguage, preferMale = true)
                             },
                             modifier = Modifier.weight(1f)
                         ) {
@@ -360,20 +452,16 @@ fun OneClickVideoScreen(
                         }
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Music: $bgMusicName",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
-                    )
+                    Text("Music (use only licensed/permitted audio): $bgMusicName", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     Text(
                         "TTS: ${ttsStatus.statusMessage}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (voiceoverPath != null) MintSuccess else TextSecondary
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (voiceoverPath != null) MintSuccess else AmberWarning
                     )
                 }
             }
 
-            // 5. Export Controls & Progress
+            // 6. Export Controls & 3-Platform Pack
             item {
                 NeonGlassCard(modifier = Modifier.fillMaxWidth(), borderColor = NeonViolet.copy(alpha = 0.5f)) {
                     NeonPrimaryButton(
@@ -445,7 +533,7 @@ fun OneClickVideoScreen(
                                     viewModel.queueExportedVideoForApproval(
                                         title = projectTitle,
                                         caption = scriptText.ifBlank { captionOverlay },
-                                        hashtags = "#AISocialCreator #Shorts #SmoothFF",
+                                        hashtags = generatedHashtags,
                                         language = selectedLanguage,
                                         platform = selectedPlatform,
                                         outputPath = state.outputPath,
@@ -455,6 +543,23 @@ fun OneClickVideoScreen(
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.prepareThreePlatformPack(
+                                        topic = topicInput.ifBlank { projectTitle },
+                                        language = selectedLanguage,
+                                        category = selectedCategory,
+                                        mediaType = MediaType.VIDEO,
+                                        mediaUri = state.outputPath,
+                                        thumbnailUri = state.thumbnailPath
+                                    )
+                                    onOpenApprovalCenter()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Prepare 3-Platform Pack (YT + IG + FB)", color = NeonCyan)
+                            }
                         }
                         is ExportState.Error -> {
                             Spacer(Modifier.height(10.dp))

@@ -3,6 +3,7 @@ package com.example.data.repository
 import com.example.data.local.AppDatabase
 import com.example.data.local.entities.ApprovalItem
 import com.example.data.local.entities.AutoPilotSettings
+import com.example.data.local.entities.ChatMessage
 import com.example.data.local.entities.ConnectedAccount
 import com.example.data.local.entities.ContentDraft
 import com.example.data.local.entities.ContentTemplate
@@ -30,14 +31,18 @@ class CreatorRepository(private val db: AppDatabase) {
     val autoPilotSettings: Flow<AutoPilotSettings?> = db.autoPilotSettingsDao().observeSettings()
     val connectedAccounts: Flow<List<ConnectedAccount>> = db.connectedAccountDao().observeAll()
     val templates: Flow<List<ContentTemplate>> = db.contentTemplateDao().observeAll()
+    val chatMessages: Flow<List<ChatMessage>> = db.chatMessageDao().observeAll()
 
     val dashboardSummary: Flow<DashboardSummary> = combine(
         db.contentDraftDao().observeCount(),
         db.approvalItemDao().observeAll(),
         db.mediaProjectDao().observeCount(),
         db.autoPilotSettingsDao().observeSettings(),
-        db.connectedAccountDao().observeByPlatform("YOUTUBE")
-    ) { draftCount, approvalList, projectCount, autoPilot, youtube ->
+        db.connectedAccountDao().observeAll()
+    ) { draftCount, approvalList, projectCount, autoPilot, accounts ->
+        val youtube = accounts.firstOrNull { it.platform == "YOUTUBE" }
+        val fbPage = accounts.firstOrNull { it.platform == "FACEBOOK_PAGE" }
+        val instagram = accounts.firstOrNull { it.platform == "INSTAGRAM" }
         DashboardSummary(
             totalDrafts = draftCount,
             pendingApprovals = approvalList.count { it.status == ApprovalStatus.PENDING.name },
@@ -50,9 +55,17 @@ class CreatorRepository(private val db: AppDatabase) {
             autoPilotEnabled = autoPilot?.enabled == true,
             youtubeConnected = youtube?.isConnected == true,
             youtubeChannelName = youtube?.let { "${it.accountDisplayName} (${it.handleOrMode})" }
-                ?: "smooth ff gaming (smooth_ff009)"
+                ?: "smooth ff gaming (smooth_ff009)",
+            facebookPageConnected = fbPage?.isConnected == true,
+            facebookPageName = if (fbPage?.isConnected == true) fbPage.accountDisplayName else "No Facebook Page connected",
+            instagramConnected = instagram?.isConnected == true,
+            instagramHandle = if (instagram?.isConnected == true) "@${instagram.handleOrMode}" else "Instagram not connected"
         )
     }
+
+    suspend fun saveChatMessage(message: ChatMessage): Long = db.chatMessageDao().insert(message)
+
+    suspend fun clearChat() = db.chatMessageDao().clearAll()
 
     suspend fun generateFromTemplate(
         topic: String,
@@ -135,6 +148,77 @@ class CreatorRepository(private val db: AppDatabase) {
             )
         )
         return itemId
+    }
+
+    /**
+     * Prepares three platform-tailored approval drafts (YouTube Shorts, Instagram Reels, Facebook)
+     * from a single topic or exported video so each platform gets native formatting.
+     */
+    suspend fun prepareThreePlatformPack(
+        topic: String,
+        language: CreatorLanguage,
+        category: ContentCategory,
+        mediaType: MediaType = MediaType.TEXT,
+        mediaUri: String? = null,
+        thumbnailUri: String? = null
+    ): List<Long> {
+        val captionRes = generateFromTemplate(topic, language, category, ContentKind.CAPTION)
+        val descRes = generateFromTemplate(topic, language, category, ContentKind.DESCRIPTION)
+        val ids = mutableListOf<Long>()
+
+        val configs = listOf(
+            Triple(
+                TargetPlatform.YOUTUBE,
+                "${captionRes.title} #Shorts",
+                "${descRes.body}\n\nKeywords: ${captionRes.keywords}"
+            ),
+            Triple(
+                TargetPlatform.INSTAGRAM,
+                captionRes.title,
+                "${captionRes.body}\n\nSave & share this Reel!"
+            ),
+            Triple(
+                TargetPlatform.FACEBOOK_PAGE,
+                captionRes.title,
+                "${captionRes.body}\n\nDrop your thoughts in the comments!"
+            )
+        )
+
+        configs.forEach { (platform, title, body) ->
+            val tags = when (platform) {
+                TargetPlatform.YOUTUBE -> "${captionRes.hashtags} #YouTubeShorts"
+                TargetPlatform.INSTAGRAM -> "${captionRes.hashtags} #InstagramReels"
+                else -> "${captionRes.hashtags} #FacebookReels"
+            }
+            val draftId = saveDraft(
+                ContentDraft(
+                    title = title,
+                    body = body,
+                    hashtags = tags,
+                    languageCode = language.code,
+                    category = category.name,
+                    contentKind = ContentKind.CAPTION.name,
+                    targetPlatform = platform.name,
+                    sourceType = "OFFLINE_TEMPLATE",
+                    topic = topic,
+                    mediaUri = mediaUri
+                )
+            )
+            val id = queueDraftForApproval(
+                title = title,
+                caption = body,
+                hashtags = tags,
+                platform = platform,
+                mediaType = mediaType,
+                mediaUri = mediaUri,
+                thumbnailUri = thumbnailUri,
+                language = language,
+                draftId = draftId,
+                sourceLabel = "3-Platform Pack (Rule-Based)"
+            )
+            ids.add(id)
+        }
+        return ids
     }
 
     suspend fun approveItem(item: ApprovalItem): ApprovalItem {
@@ -261,7 +345,7 @@ class CreatorRepository(private val db: AppDatabase) {
 
         val targetCategories = listOf(
             ContentCategory.GAMING,
-            ContentCategory.TUTORIAL,
+            ContentCategory.COMEDY,
             ContentCategory.VLOG
         )
         val count = settings.dailyItemCount.coerceIn(1, 10)
@@ -271,11 +355,12 @@ class CreatorRepository(private val db: AppDatabase) {
             val lang = languages[i % languages.size]
             val cat = targetCategories[i % targetCategories.size]
             val topic = when (lang) {
-                CreatorLanguage.ENGLISH -> listOf("Clutch Round Highlights", "Sensitivity Tips", "Daily Vlog Moment")[i % 3]
-                CreatorLanguage.HINDI -> listOf("क्लच राउंड हाइलाइट्स", "सेंसिटिविटी टिप्स", "डेली व्लॉग मोमेंट")[i % 3]
-                CreatorLanguage.ASSAMESE -> listOf("ক্লাচ ৰাউণ্ড হাইলাইটছ", "ছেন্সিটিভিটি টিপছ", "দৈনিক ভ্লগ মুহূর্ত")[i % 3]
+                CreatorLanguage.ENGLISH -> listOf("Clutch Round Highlights", "Friend Always Late", "Daily Vlog Moment")[i % 3]
+                CreatorLanguage.HINDI -> listOf("क्लच राउंड हाइलाइट्स", "दोस्त का बहाना", "डेली व्लॉग मोमेंट")[i % 3]
+                CreatorLanguage.ASSAMESE -> listOf("ক্লাচ ৰাউণ্ড হাইলাইটছ", "বন্ধুৰ আড্ডা কমেডী", "দৈনিক ভ্লগ মুহূর্ত")[i % 3]
             }
             val generated = generateFromTemplate(topic, lang, cat, ContentKind.CAPTION)
+            val platform = listOf(TargetPlatform.YOUTUBE, TargetPlatform.INSTAGRAM, TargetPlatform.FACEBOOK_PAGE)[i % 3]
             val draftId = saveDraft(
                 ContentDraft(
                     title = generated.title,
@@ -284,7 +369,7 @@ class CreatorRepository(private val db: AppDatabase) {
                     languageCode = lang.code,
                     category = cat.name,
                     contentKind = ContentKind.CAPTION.name,
-                    targetPlatform = TargetPlatform.BOTH.name,
+                    targetPlatform = platform.name,
                     sourceType = "OFFLINE_TEMPLATE",
                     topic = topic
                 )
@@ -293,7 +378,7 @@ class CreatorRepository(private val db: AppDatabase) {
                 title = generated.title,
                 caption = generated.body,
                 hashtags = generated.hashtags,
-                platform = TargetPlatform.BOTH,
+                platform = platform,
                 mediaType = MediaType.TEXT,
                 language = lang,
                 draftId = draftId,

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Base64
 import com.example.data.local.SecureTokenStore
+import com.example.domain.model.RecentMediaStat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -27,20 +28,23 @@ data class YouTubeChannelInfo(
     val subscriberCount: Long?,
     val videoCount: Long?,
     val viewCount: Long?,
-    val subscribersHidden: Boolean
+    val subscribersHidden: Boolean,
+    val uploadsPlaylistId: String? = null
 )
 
 data class YouTubeUploadResult(
     val videoId: String,
     val videoUrl: String,
-    val privacyStatus: String
+    val privacyStatus: String,
+    val thumbnailUploaded: Boolean = false,
+    val thumbnailNote: String? = null
 )
 
 /**
  * Official Google OAuth 2.0 (PKCE) + YouTube Data API v3 client.
  * - Never embeds client secrets or private keys in the APK.
  * - Stores OAuth tokens encrypted in Android Keystore via SecureTokenStore.
- * - Clearly surfaces OAuth errors, quota limits, and upload failures.
+ * - Supports recent video stats lookup and custom thumbnail uploads.
  */
 class YouTubeOAuthClient(
     private val context: Context,
@@ -61,6 +65,8 @@ class YouTubeOAuthClient(
 
     fun getClientId(): String = tokenStore.getOAuthClientId()
 
+    fun getTokenExpiry(): Long? = tokenStore.getYouTubeTokenExpiry()
+
     fun buildAuthorizationIntent(): Result<Intent> = runCatching {
         val clientId = tokenStore.getOAuthClientId()
         require(clientId.isNotBlank()) {
@@ -71,6 +77,7 @@ class YouTubeOAuthClient(
         val state = generateStateToken()
         tokenStore.saveSecret(SecureTokenStore.KEY_PKCE_VERIFIER, verifier)
         tokenStore.saveSecret(SecureTokenStore.KEY_OAUTH_STATE, state)
+        tokenStore.setActiveOAuthProvider("YOUTUBE")
 
         val authUri = Uri.parse(AUTH_ENDPOINT).buildUpon()
             .appendQueryParameter("client_id", clientId)
@@ -147,7 +154,7 @@ class YouTubeOAuthClient(
             val token = getValidAccessToken()
                 ?: error("Not signed in to YouTube. Connect your Google account first.")
             val request = Request.Builder()
-                .url("https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true")
+                .url("https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics,contentDetails&mine=true")
                 .header("Authorization", "Bearer $token")
                 .get()
                 .build()
@@ -165,6 +172,10 @@ class YouTubeOAuthClient(
                 val first = items.getJSONObject(0)
                 val snippet = first.optJSONObject("snippet") ?: JSONObject()
                 val stats = first.optJSONObject("statistics") ?: JSONObject()
+                val uploadsPlaylistId = first.optJSONObject("contentDetails")
+                    ?.optJSONObject("relatedPlaylists")
+                    ?.optString("uploads")
+                    ?.takeIf { it.isNotBlank() }
                 val hiddenSubs = stats.optBoolean("hiddenSubscriberCount", false)
                 YouTubeChannelInfo(
                     channelId = first.optString("id"),
@@ -173,8 +184,76 @@ class YouTubeOAuthClient(
                     subscriberCount = if (hiddenSubs) null else stats.optString("subscriberCount").toLongOrNull(),
                     videoCount = stats.optString("videoCount").toLongOrNull(),
                     viewCount = stats.optString("viewCount").toLongOrNull(),
-                    subscribersHidden = hiddenSubs
+                    subscribersHidden = hiddenSubs,
+                    uploadsPlaylistId = uploadsPlaylistId
                 )
+            }
+        }
+    }
+
+    suspend fun fetchRecentVideos(maxResults: Int = 10): Result<List<RecentMediaStat>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = getValidAccessToken()
+                ?: error("Not signed in to YouTube.")
+            val channel = fetchMyChannel().getOrThrow()
+            val playlistId = channel.uploadsPlaylistId ?: return@runCatching emptyList()
+
+            val listReq = Request.Builder()
+                .url("https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&maxResults=${maxResults.coerceIn(1, 20)}&playlistId=$playlistId")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+
+            val videoIds = client.newCall(listReq).execute().use { res ->
+                val bodyStr = res.body?.string().orEmpty()
+                if (!res.isSuccessful) {
+                    throwYouTubeApiError(res.code, bodyStr, "Could not list recent uploads")
+                }
+                val items = JSONObject(bodyStr).optJSONArray("items") ?: JSONArray()
+                buildList {
+                    for (i in 0 until items.length()) {
+                        val vid = items.getJSONObject(i)
+                            .optJSONObject("contentDetails")
+                            ?.optString("videoId")
+                            .orEmpty()
+                        if (vid.isNotBlank()) add(vid)
+                    }
+                }
+            }
+            if (videoIds.isEmpty()) return@runCatching emptyList()
+
+            val statsReq = Request.Builder()
+                .url("https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&id=${videoIds.joinToString(",")}")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+
+            client.newCall(statsReq).execute().use { res ->
+                val bodyStr = res.body?.string().orEmpty()
+                if (!res.isSuccessful) {
+                    throwYouTubeApiError(res.code, bodyStr, "Could not fetch video metrics")
+                }
+                val items = JSONObject(bodyStr).optJSONArray("items") ?: JSONArray()
+                buildList {
+                    for (i in 0 until items.length()) {
+                        val v = items.getJSONObject(i)
+                        val id = v.optString("id")
+                        val snip = v.optJSONObject("snippet") ?: JSONObject()
+                        val st = v.optJSONObject("statistics") ?: JSONObject()
+                        add(
+                            RecentMediaStat(
+                                id = id,
+                                platform = "YOUTUBE",
+                                title = snip.optString("title", "Untitled Video"),
+                                publishedAt = snip.optString("publishedAt").take(10),
+                                views = st.optString("viewCount").toLongOrNull(),
+                                likes = st.optString("likeCount").toLongOrNull(),
+                                comments = st.optString("commentCount").toLongOrNull(),
+                                permalink = "https://youtu.be/$id"
+                            )
+                        )
+                    }
+                }
             }
         }
     }
@@ -185,6 +264,8 @@ class YouTubeOAuthClient(
         description: String,
         tags: List<String>,
         privacyStatus: String = "private",
+        categoryId: String = "20",
+        thumbnailFile: File? = null,
         onProgress: (Int) -> Unit = {}
     ): Result<YouTubeUploadResult> = withContext(Dispatchers.IO) {
         runCatching {
@@ -201,7 +282,7 @@ class YouTubeOAuthClient(
                     if (tags.isNotEmpty()) {
                         put("tags", JSONArray(tags.take(15)))
                     }
-                    put("categoryId", "20") // Gaming default for smooth ff gaming
+                    put("categoryId", categoryId.ifBlank { "20" })
                 })
                 put("status", JSONObject().apply {
                     put("privacyStatus", privacyStatus)
@@ -235,22 +316,56 @@ class YouTubeOAuthClient(
                 .put(file.asRequestBody("video/mp4".toMediaType()))
                 .build()
 
-            client.newCall(uploadReq).execute().use { response ->
+            val videoId = client.newCall(uploadReq).execute().use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throwYouTubeApiError(response.code, bodyStr, "Video upload failed")
                 }
-                onProgress(100)
+                onProgress(85)
                 val json = JSONObject(bodyStr)
-                val videoId = json.optString("id")
-                if (videoId.isBlank()) {
+                val id = json.optString("id")
+                if (id.isBlank()) {
                     error("Upload completed without returning a video ID.")
                 }
-                YouTubeUploadResult(
-                    videoId = videoId,
-                    videoUrl = "https://youtu.be/$videoId",
-                    privacyStatus = privacyStatus
-                )
+                id
+            }
+
+            var thumbUploaded = false
+            var thumbNote: String? = null
+            if (thumbnailFile != null && thumbnailFile.exists() && thumbnailFile.length() > 0L) {
+                uploadThumbnail(videoId, thumbnailFile, token)
+                    .onSuccess {
+                        thumbUploaded = true
+                        thumbNote = "Custom thumbnail uploaded."
+                    }
+                    .onFailure { err ->
+                        thumbUploaded = false
+                        thumbNote = "Video uploaded, but thumbnail failed (channel verification required for custom thumbnails): ${err.message}"
+                    }
+            }
+            onProgress(100)
+
+            YouTubeUploadResult(
+                videoId = videoId,
+                videoUrl = "https://youtu.be/$videoId",
+                privacyStatus = privacyStatus,
+                thumbnailUploaded = thumbUploaded,
+                thumbnailNote = thumbNote
+            )
+        }
+    }
+
+    private fun uploadThumbnail(videoId: String, file: File, token: String): Result<Unit> = runCatching {
+        val mime = if (file.name.lowercase().endsWith(".png")) "image/png" else "image/jpeg"
+        val req = Request.Builder()
+            .url("https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=$videoId")
+            .header("Authorization", "Bearer $token")
+            .header("Content-Type", mime)
+            .post(file.asRequestBody(mime.toMediaType()))
+            .build()
+        client.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) {
+                throwYouTubeApiError(res.code, res.body?.string().orEmpty(), "Thumbnail upload failed")
             }
         }
     }

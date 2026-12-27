@@ -104,12 +104,15 @@ fun DashboardScreen(
     )
 
     val publishingTools = listOf(
+        StudioTile("AI Chat Assistant", "Text + voice creator commands", Icons.Filled.AutoAwesome, NeonCyan, NavRoutes.AI_CHAT, "FREE"),
+        StudioTile("Account Manager", "YT, FB Pages & IG status", Icons.Filled.Settings, NeonViolet, NavRoutes.ACCOUNT_MANAGER, "OAUTH"),
+        StudioTile("YouTube Studio", if (summary.youtubeConnected) "Connected" else "OAuth Not Connected", Icons.Filled.PlayArrow, CyberMagenta, NavRoutes.YOUTUBE_STUDIO),
+        StudioTile("Facebook Studio", if (summary.facebookPageConnected) summary.facebookPageName else "Pages API + Profile", Icons.Filled.Share, NeonCyan, NavRoutes.FACEBOOK_STUDIO),
+        StudioTile("Instagram Studio", if (summary.instagramConnected) summary.instagramHandle else "Creator / Business", Icons.Filled.Image, CyberMagenta, NavRoutes.INSTAGRAM_STUDIO),
         StudioTile("Auto Pilot", "Daily local draft queue", Icons.Filled.AutoMode, AmberWarning, NavRoutes.AUTO_PILOT),
         StudioTile("Approval Center", "${summary.pendingApprovals} waiting review", Icons.Filled.CheckCircle, MintSuccess, NavRoutes.APPROVAL_CENTER),
-        StudioTile("Facebook Studio", "Personal Pro Share Flow", Icons.Filled.Share, NeonCyan, NavRoutes.FACEBOOK_STUDIO),
-        StudioTile("YouTube Studio", if (summary.youtubeConnected) "Connected" else "OAuth Not Connected", Icons.Filled.PlayArrow, CyberMagenta, NavRoutes.YOUTUBE_STUDIO),
-        StudioTile("Analytics", "Real local + API only", Icons.Filled.Analytics, NeonViolet, NavRoutes.ANALYTICS),
-        StudioTile("Settings", "Privacy, keys & storage", Icons.Filled.Settings, TextSecondary, NavRoutes.SETTINGS)
+        StudioTile("Analytics", "Real API insights & trends", Icons.Filled.Analytics, NeonViolet, NavRoutes.ANALYTICS),
+        StudioTile("Settings", "Privacy, AI key & storage", Icons.Filled.Settings, TextSecondary, NavRoutes.SETTINGS)
     )
 
     LazyColumn(

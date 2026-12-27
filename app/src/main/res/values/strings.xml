@@ -3,14 +3,17 @@
     <string name="tagline">Free-only local creator studio</string>
     <string name="template_badge">Offline Template</string>
     <string name="rule_based_badge">Rule-Based Engine</string>
-    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_dashboard">Home</string>
     <string name="nav_create">Create</string>
+    <string name="nav_chat">AI Chat</string>
     <string name="nav_queue">Queue</string>
-    <string name="nav_analytics">Analytics</string>
+    <string name="nav_analytics">Stats</string>
     <string name="nav_settings">Settings</string>
     <string name="autopilot_channel_name">Auto Pilot Reminders</string>
     <string name="autopilot_channel_desc">Notifications when scheduled drafts are ready for review and approval.</string>
-    <string name="facebook_disclaimer">Facebook Personal Professional Mode does not provide a direct third-party publishing API. Use the official Android share sheet to complete the final Share tap inside Facebook.</string>
-    <string name="youtube_not_configured">YouTube OAuth Client ID is not configured. Add your Google Cloud Android/OAuth Client ID in Settings or YouTube Studio to connect smooth ff gaming (smooth_ff009).</string>
+    <string name="facebook_disclaimer">Facebook Personal Professional Mode does not provide a direct third-party publishing API. Use the official Android share sheet for personal profiles, or connect Meta Graph API for Facebook Pages.</string>
+    <string name="instagram_disclaimer">Instagram Professional Creator and Business accounts use the official Instagram Login API without requiring a linked Facebook Page. Local files can always be shared via the official Instagram Share Intent.</string>
+    <string name="youtube_not_configured">YouTube OAuth Client ID is not configured. Add your Google Cloud Android/OAuth Client ID in Account Manager or YouTube Studio to connect smooth ff gaming (smooth_ff009).</string>
     <string name="metrics_unavailable">Unavailable — Connect official API</string>
+    <string name="assamese_tts_warning">No true Assamese (as-IN) voice pack detected on this phone. This app never labels Bengali (bn) voices as Assamese. Install an as-IN voice pack in TTS Settings or record your own Assamese voiceover.</string>
 </resources>

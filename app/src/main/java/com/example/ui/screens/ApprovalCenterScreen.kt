@@ -240,15 +240,28 @@ fun ApprovalCenterScreen(
                                     colors = ButtonDefaults.buttonColors(containerColor = NeonCyan),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(Icons.Filled.Share, null, tint = VoidBg)
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Share FB", color = VoidBg)
+                                    Text("FB", color = VoidBg)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val mType = runCatching { MediaType.valueOf(item.mediaType) }
+                                            .getOrDefault(MediaType.TEXT)
+                                        viewModel.shareToInstagram(
+                                            captionAndHashtags = "${item.title}\n\n${item.caption}\n\n${item.hashtags}",
+                                            mediaUriOrPath = item.mediaUri,
+                                            mediaType = mType,
+                                            approvalItemId = item.id
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("IG", color = NeonViolet)
                                 }
                                 OutlinedButton(
                                     onClick = onOpenYouTube,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("YouTube", color = NeonCyan)
+                                    Text("YT", color = NeonCyan)
                                 }
                             }
                             IconButton(onClick = { editingItem = item }) {

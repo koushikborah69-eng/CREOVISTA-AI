@@ -14,6 +14,7 @@ enum class CreatorLanguage(val code: String, val displayName: String, val bcp47:
 enum class ContentCategory(val displayName: String) {
     ALL("All Categories"),
     GAMING("Gaming"),
+    COMEDY("Comedy"),
     VLOG("Vlog"),
     MOTIVATION("Motivation"),
     TECH("Tech"),
@@ -27,9 +28,12 @@ enum class ContentCategory(val displayName: String) {
 }
 
 enum class TargetPlatform(val displayName: String) {
-    YOUTUBE("YouTube (smooth_ff009)"),
-    FACEBOOK("Facebook Personal Pro"),
-    BOTH("YouTube & Facebook");
+    YOUTUBE("YouTube"),
+    FACEBOOK("Facebook Profile"),
+    FACEBOOK_PAGE("Facebook Page"),
+    INSTAGRAM("Instagram Professional"),
+    BOTH("YouTube & Facebook"),
+    ALL_PLATFORMS("YouTube, Instagram & Facebook");
 
     companion object {
         fun fromName(name: String): TargetPlatform =
@@ -112,6 +116,56 @@ data class SubtitleCue(
     val text: String
 )
 
+data class MediaAnalysisSummary(
+    val clipCount: Int,
+    val videoCount: Int,
+    val photoCount: Int,
+    val totalDurationMs: Long,
+    val recommendedAspect: AspectRatioPreset,
+    val suggestedHook: String,
+    val pacingLabel: String
+)
+
+data class VoiceOption(
+    val name: String,
+    val localeTag: String,
+    val displayLabel: String,
+    val isMaleCandidate: Boolean,
+    val genderKnown: Boolean,
+    val isOffline: Boolean
+)
+
+data class RecentMediaStat(
+    val id: String,
+    val platform: String,
+    val title: String,
+    val publishedAt: String,
+    val views: Long?,
+    val likes: Long?,
+    val comments: Long?,
+    val permalink: String? = null
+)
+
+data class PlatformInsightReport(
+    val platform: String,
+    val accountTitle: String,
+    val isConnected: Boolean,
+    val primaryMetricLabel: String,
+    val primaryMetricValue: Long?,
+    val secondaryMetricLabel: String,
+    val secondaryMetricValue: Long?,
+    val contentCountLabel: String,
+    val contentCount: Long?,
+    val engagementRateLabel: String,
+    val bestContentTitle: String?,
+    val bestContentViews: Long?,
+    val trendSummary: String,
+    val suggestions: List<String>,
+    val recommendedSchedule: String,
+    val recentMedia: List<RecentMediaStat>,
+    val honestyNote: String
+)
+
 sealed interface ExportState {
     data object Idle : ExportState
     data class Preparing(val message: String) : ExportState
@@ -140,6 +194,7 @@ data class GeneratedContentResult(
     val title: String,
     val body: String,
     val hashtags: String,
+    val keywords: String = "",
     val subtitleCues: List<SubtitleCue> = emptyList(),
     val sourceLabel: String = "Offline Template"
 )
@@ -153,5 +208,9 @@ data class DashboardSummary(
     val mediaProjects: Int = 0,
     val autoPilotEnabled: Boolean = false,
     val youtubeConnected: Boolean = false,
-    val youtubeChannelName: String = "smooth ff gaming (smooth_ff009)"
+    val youtubeChannelName: String = "smooth ff gaming (smooth_ff009)",
+    val facebookPageConnected: Boolean = false,
+    val facebookPageName: String = "No Facebook Page connected",
+    val instagramConnected: Boolean = false,
+    val instagramHandle: String = "Instagram Professional not connected"
 )
